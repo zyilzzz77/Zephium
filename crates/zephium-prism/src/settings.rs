@@ -21,6 +21,11 @@ impl VideoPreset {
         matches!(self, Self::Mp3_320k | Self::Mp3_192k | Self::M4a)
     }
 
+    /// The preset [`Self::as_str`] names.
+    pub fn parse(raw: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(raw.into())).ok()
+    }
+
     /// Tallest video the preset accepts.
     pub fn max_height(self) -> Option<u32> {
         match self {
@@ -159,10 +164,12 @@ impl PrismSettings {
 
     /// Whether yt-dlp gets this Space's sign-in for a page of `site`:
     /// YouTube by its own switch (off by default), other sites by the
-    /// general one (on by default, as their posts often need it).
+    /// general one (on by default, as their posts often need it). Spotify's
+    /// never leaves the browser: its songs are only looked up by name.
     pub fn space_cookies_for(&self, site: crate::policy::MediaSite) -> bool {
         match site {
             crate::policy::MediaSite::Youtube => self.youtube_space_cookies,
+            crate::policy::MediaSite::Spotify => false,
             _ => self.use_space_cookies_for_media,
         }
     }
@@ -171,8 +178,14 @@ impl PrismSettings {
     pub fn set_space_cookies_for(&mut self, site: crate::policy::MediaSite, enabled: bool) {
         match site {
             crate::policy::MediaSite::Youtube => self.youtube_space_cookies = enabled,
+            crate::policy::MediaSite::Spotify => {}
             _ => self.use_space_cookies_for_media = enabled,
         }
+    }
+
+    /// Connections of a media download: what the Space chose, at most 16.
+    pub fn media_connections(&self) -> u8 {
+        self.max_connections.clamp(1, 16) as u8
     }
 
     pub fn speed_limit_bytes(&self) -> u64 {
@@ -269,6 +282,7 @@ mod tests {
         assert!(!d.youtube_space_cookies && d.floating_button);
         use crate::policy::MediaSite;
         assert!(!d.space_cookies_for(MediaSite::Youtube));
+        assert!(!d.space_cookies_for(MediaSite::Spotify));
         for site in [MediaSite::Instagram, MediaSite::Tiktok, MediaSite::Facebook] {
             assert!(d.space_cookies_for(site), "{site:?}");
         }

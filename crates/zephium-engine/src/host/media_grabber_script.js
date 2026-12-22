@@ -2,7 +2,9 @@
 // and puts one download icon where the site keeps its own actions: after
 // Share on Instagram and YouTube (watch pages and Shorts), right below Comment
 // on TikTok. Facebook and plain <video> pages get one floating round icon on
-// the media in use. A left click downloads with the Space's default; Shift+
+// the media in use. On Spotify the icon only names songs (the one playing,
+// or a playlist's rows) as the page prints them; nothing there reads or
+// offers the site's own audio. A left click downloads with the Space's default; Shift+
 // click or a right click opens the Quality Picker. The page never sees the
 // buttons (closed shadow roots), cannot forge a press (trusted events only),
 // and reaches only `drain()` under an unguessable key. The host polls
@@ -52,6 +54,7 @@
   const MAX_MEDIA = 16;
   const MAX_INTENTS = 8;
   const MAX_IMAGES = 30;
+  const MAX_TRACKS = 50;
   const FEEDBACK_MS = 2500;
   const INSET = 12;
 
@@ -117,6 +120,7 @@
     if (is("tiktok.com")) return "tiktok";
     if (is("instagram.com")) return "instagram";
     if (is("facebook.com") || h === "fb.watch") return "facebook";
+    if (h === "open.spotify.com") return "spotify";
     return "video";
   }
 
@@ -490,6 +494,8 @@
   // Every media element of the page: big visible videos, and on Instagram
   // the photo of each feed post that has no video.
   function candidates() {
+    // A canvas or a music video there is Spotify's own media: never listed.
+    if (site() === "spotify") return [];
     const out = visibleVideos();
     if (site() === "tiktok") {
       for (const card of all(document, TIKTOK_CARD)) {
@@ -711,9 +717,13 @@
     b.append(svg);
     apply(addListener, b, [
       "pointerenter",
-      () => css(b, { background: look.hover }),
+      () =>
+        css(b, { background: look.hover, color: look.hoverColor || "inherit" }),
     ]);
-    apply(addListener, b, ["pointerleave", () => css(b, { background: rest })]);
+    apply(addListener, b, [
+      "pointerleave",
+      () => css(b, { background: rest, color: "inherit" }),
+    ]);
     apply(addListener, b, [
       "focus",
       () => css(b, { "box-shadow": FOCUS_RING }),
@@ -1033,6 +1043,246 @@
     }
   }
 
+  // Spotify: one icon among the player bar's right-hand controls for the song
+  // playing, one in a playlist's or album's action bar for its songs. Both
+  // only read text the page shows and always open the picker.
+  const SPOTIFY_LIST =
+    /^\/(?:intl-[\w-]+\/)?(playlist|album)\/([A-Za-z0-9]{10,40})\/?$/;
+  const SPOTIFY_BAR =
+    "[data-testid='now-playing-bar'],footer[aria-label],footer";
+  // In order of preference: the first one present carries the icon.
+  const SPOTIFY_CONTROLS = [
+    "[data-testid='control-button-queue']",
+    "[data-testid='lyrics-button']",
+    "[data-testid='control-button-npv']",
+    "[data-testid='pip-toggle-button']",
+    "[data-testid='fullscreen-mode-button']",
+    "button[aria-label='Queue'],button[aria-label='Antrean']",
+  ];
+  const SPOTIFY_ACTIONS = "[data-testid='action-bar-row']";
+  const SPOTIFY_ROWS = "[data-testid='tracklist-row']";
+  // Where the two icons sit now, so each exists once however the page
+  // rebuilds what is around it.
+  const spotifyOwn = { bar: null, list: null };
+  // The rows of the open list seen so far, by their place in it: Spotify
+  // keeps only the rows near the viewport in the page.
+  let spotifyList = "";
+  const spotifyRows = new Map();
+
+  function spotifyListId() {
+    const m = here().pathname.match(SPOTIFY_LIST);
+    return m ? `${m[1]}/${m[2]}` : null;
+  }
+
+  // The names a scope's links give, each once.
+  function spotifyNames(scope, links) {
+    const names = [];
+    for (const a of all(scope, links)) {
+      const name = text(a.textContent, 300);
+      if (name && !apply(arrayIncludes, names, [name]))
+        apply(arrayPush, names, [name]);
+    }
+    return names.length ? names.join(", ").slice(0, 300) : null;
+  }
+
+  const spotifyArtists = (scope) =>
+    spotifyNames(scope, 'a[href*="/artist/"]');
+
+  // Who an album's header credits; a playlist's names only its curator.
+  const spotifyAlbumArtist = (id) =>
+    id.startsWith("album/")
+      ? spotifyNames(document.documentElement, "[data-testid='creator-link']")
+      : null;
+
+  // `collection` is what the songs are listed in: `{ name, artist, type }`.
+  function describeSpotify(name, collection, tracks, total) {
+    const page = here();
+    return {
+      url: `https://open.spotify.com${page.pathname}`,
+      site: "spotify",
+      title: name,
+      thumbnail: null,
+      images: [],
+      collection: collection && collection.name,
+      collectionArtist: collection && collection.artist,
+      collectionType: collection && collection.type,
+      tracks,
+      total,
+    };
+  }
+
+  function describeSpotifyNow() {
+    const bar = first(document.documentElement, SPOTIFY_BAR);
+    const scope =
+      first(bar, "[data-testid='now-playing-widget']") || bar || null;
+    if (!scope) return null;
+    const heading =
+      first(scope, "[data-testid='context-item-info-title']") ||
+      first(scope, "[data-testid='context-item-link']") ||
+      first(scope, 'a[href*="/track/"]');
+    const title = heading && text(heading.textContent, 300);
+    const under = first(
+      scope,
+      "[data-testid='context-item-info-subtitles'],[data-testid='context-item-info-artist']",
+    );
+    const artist =
+      spotifyArtists(scope) || (under && text(under.textContent, 300));
+    if (!title || !artist) return null;
+    return describeSpotify(
+      `${artist} - ${title}`,
+      null,
+      [{ artist, title }],
+      1,
+    );
+  }
+
+  // The list's own rows, never the recommendations under it.
+  function spotifyTracklist() {
+    return (
+      first(
+        document.documentElement,
+        "[data-testid='playlist-tracklist'],[data-testid='track-list'],[data-testid='album-tracklist']",
+      ) || first(document.documentElement, "main")
+    );
+  }
+
+  function collectSpotifyRows() {
+    const id = spotifyListId();
+    if (id !== spotifyList) {
+      spotifyList = id;
+      spotifyRows.clear();
+    }
+    const list = id && spotifyTracklist();
+    if (!list) return;
+    // An album row may leave its artist to the header.
+    const albumArtist = spotifyAlbumArtist(id);
+    const seen = [];
+    let place = 0;
+    for (const row of all(list, SPOTIFY_ROWS)) {
+      place += 1;
+      const holder = within(row, "[aria-rowindex]");
+      const at = parseInt(attr(holder, "aria-rowindex") || "", 10) || place;
+      const link =
+        first(row, "[data-testid='internal-track-link']") ||
+        first(row, 'a[href*="/track/"]');
+      const title = link && text(link.textContent, 300);
+      const artist = spotifyArtists(row) || albumArtist;
+      if (title && artist)
+        apply(arrayPush, seen, [{ at, track: { artist, title } }]);
+    }
+    // Sorted or filtered: a known place now holds another song, so what was
+    // remembered is no longer this list's order.
+    for (const { at, track } of seen) {
+      const known = spotifyRows.get(at);
+      if (
+        known &&
+        (known.title !== track.title || known.artist !== track.artist)
+      ) {
+        spotifyRows.clear();
+        break;
+      }
+    }
+    for (const { at, track } of seen)
+      if (spotifyRows.size < 1000) spotifyRows.set(at, track);
+  }
+
+  function describeSpotifyList() {
+    collectSpotifyRows();
+    if (!spotifyRows.size) return null;
+    const places = [...spotifyRows.keys()].sort((a, b) => a - b);
+    const tracks = [];
+    for (const at of places) {
+      if (tracks.length >= MAX_TRACKS) break;
+      apply(arrayPush, tracks, [spotifyRows.get(at)]);
+    }
+    const heading =
+      first(document.documentElement, "[data-testid='entityTitle']") ||
+      first(document.documentElement, "main h1");
+    const name =
+      (heading && text(heading.textContent, 300)) ||
+      text(document.title, 300) ||
+      "Spotify";
+    // The grid counts its header as a row.
+    const list = spotifyTracklist();
+    const grid =
+      list &&
+      (list.matches("[aria-rowcount]") ? list : first(list, "[aria-rowcount]"));
+    const rows = parseInt(attr(grid, "aria-rowcount") || "", 10) || 0;
+    const id = spotifyListId();
+    return describeSpotify(
+      name,
+      {
+        name,
+        artist: spotifyAlbumArtist(id),
+        type: id.startsWith("album/") ? "album" : "playlist",
+      },
+      tracks,
+      Math.max(rows - 1, spotifyRows.size),
+    );
+  }
+
+  // Puts the icon of `slot` after `unit`, and takes it from anywhere else.
+  function placeSpotify(slot, unit, look, media) {
+    const known = spotifyOwn[slot];
+    const own = unit
+      ? anchor(unit, () =>
+          downloadButton(
+            {
+              tag: "zephium-post-download",
+              display: "inline-flex",
+              host: { "flex-shrink": "0" },
+              color: "rgb(179, 179, 179)",
+              hoverColor: "#fff",
+              hover: "transparent",
+              clickKind: "picker",
+              ...look,
+            },
+            media,
+          ),
+        )
+      : null;
+    if (known && known !== own) {
+      apply(removeNode, known, []);
+      owned.delete(known);
+    }
+    spotifyOwn[slot] = own;
+  }
+
+  function syncSpotify() {
+    const bar = first(document.documentElement, SPOTIFY_BAR);
+    let control = null;
+    for (const selector of SPOTIFY_CONTROLS) {
+      control = first(bar, selector);
+      if (control) break;
+    }
+    placeSpotify(
+      "bar",
+      control && describeSpotifyNow() ? actionUnit(control, hasButton) : null,
+      {
+        size: 32,
+        icon: 16,
+        title: "Download audio",
+        ariaLabel: "Download audio",
+      },
+      describeSpotifyNow,
+    );
+    collectSpotifyRows();
+    const row = spotifyList && first(document.documentElement, SPOTIFY_ACTIONS);
+    let last = first(row, "[data-testid='more-button']");
+    if (row && !last) for (const b of all(row, "button")) last = b;
+    placeSpotify(
+      "list",
+      last ? actionUnit(last, hasButton) : null,
+      {
+        size: 40,
+        icon: 24,
+        title: "Download songs",
+        ariaLabel: "Download songs",
+      },
+      describeSpotifyList,
+    );
+  }
+
   function syncAnchored() {
     for (const own of owned) {
       if (!own.isConnected) owned.delete(own);
@@ -1043,6 +1293,7 @@
     if (s === "instagram") syncInstagram();
     else if (s === "youtube") syncYoutube();
     else if (s === "tiktok") syncTiktok();
+    else if (s === "spotify") syncSpotify();
   }
 
   // ── The floating button: Facebook and plain <video> pages ─────────────
@@ -1250,9 +1501,18 @@
       for (let i = 0; i < n; i += 1) out += (i ? "," : "") + str(items[i]);
       return out + "]";
     };
+    // A press on Spotify names songs instead.
+    const named = (m) => {
+      let out = "";
+      const n = Math.min(m.tracks.length, MAX_TRACKS);
+      for (let i = 0; i < n; i += 1)
+        out += `${i ? "," : ""}{"artist":${str(m.tracks[i].artist)},"title":${str(m.tracks[i].title)}}`;
+      return `,"collection":${str(m.collection)},"collectionArtist":${str(m.collectionArtist)},"collectionType":${str(m.collectionType)},"total":${m.total >>> 0},"tracks":[${out}]`;
+    };
     const one = (m, withImages) =>
       `{"url":${str(m.url)},"site":${str(m.site)},"title":${str(m.title)},"thumbnail":${str(m.thumbnail)}` +
       (withImages ? `,"images":${list(m.images)}` : "") +
+      (withImages && m.tracks ? named(m) : "") +
       "}";
     let out = '{"media":[';
     for (let i = 0; i < media.length; i += 1)

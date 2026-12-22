@@ -16,7 +16,16 @@ type Drained = {
   }[];
   intents: {
     kind: "quick" | "picker";
-    media: { url: string; title: string | null; images: string[] };
+    media: {
+      url: string;
+      title: string | null;
+      images: string[];
+      collection?: string | null;
+      collectionArtist?: string | null;
+      collectionType?: string | null;
+      total?: number;
+      tracks?: { artist: string; title: string }[];
+    };
   }[];
 };
 type Grabber = { drain: (show: boolean) => string };
@@ -719,4 +728,173 @@ test("an Instagram post without an action row never gets the floating pill", () 
   drain(grabber);
   expect(inlineButton()).toBeNull();
   expect(pill()).toBeNull();
+});
+
+// ── Spotify: names of songs only ─────────────────────────────────────────
+
+const PLAYER_BAR = `
+  <footer data-testid="now-playing-bar" style="display:flex;gap:8px">
+    <div data-testid="now-playing-widget">
+      <div data-testid="context-item-info-title"><a href="/track/1">About You</a></div>
+      <div data-testid="context-item-info-subtitles"><a href="/artist/1">The 1975</a>, <a href="/artist/2">Guest</a></div>
+    </div>
+    <div><button data-testid="control-button-playpause">Play</button></div>
+    <div id="right" style="display:flex">
+      <button data-testid="lyrics-button">Lyrics</button>
+      <button data-testid="control-button-queue">Queue</button>
+      <div data-testid="volume-bar"><button>Mute</button></div>
+    </div>
+  </footer>`;
+
+const row = (at: number, title: string, artist: string) => `
+  <div role="row" aria-rowindex="${at + 1}"><div data-testid="tracklist-row">
+    <a data-testid="internal-track-link" href="/track/${at}"><div>${title}</div></a>
+    <span><a href="/artist/${at}">${artist}</a></span><a href="/album/9">Some album</a>
+  </div></div>`;
+
+function playlist(rows: string, rowCount: number, creators = ["Curator"]) {
+  return mount(`<main>
+    <h1 data-testid="entityTitle">Road trip</h1>
+    ${creators.map((name) => `<a data-testid="creator-link" href="/x">${name}</a>`).join(" • ")}
+    <div data-testid="action-bar-row" style="display:flex">
+      <button data-testid="play-button">Play</button>
+      <button data-testid="add-button">Save</button>
+      <button data-testid="more-button">More</button>
+    </div>
+    <div data-testid="playlist-tracklist" role="grid" aria-rowcount="${rowCount}">${rows}</div>
+    <div>${row(1, "Recommended", "Nobody")}</div>
+  </main>${PLAYER_BAR}`);
+}
+
+test("Spotify's player bar gets one icon among its right-hand controls", async () => {
+  const grabber = install("https://open.spotify.com/", { openShadow: true });
+  const holder = mount(PLAYER_BAR);
+  // A canvas there is Spotify's own media: neither listed nor offered.
+  const canvas = video(320, 560, { src: "https://canvaz.scdn.co/x.mp4", preload: "none" });
+  holder.append(canvas);
+  for (let i = 0; i < 4; i += 1) expect(drain(grabber).media).toEqual([]);
+  expect(anchored()).toHaveLength(1);
+  expect(holder.querySelector("[data-testid='control-button-queue']")!.nextElementSibling).toBe(
+    inlineButton(),
+  );
+  const inner = inlineButton()!.shadowRoot!.querySelector("button")!;
+  expect(inner.textContent).toBe("");
+  expect(inner.title).toBe("Download audio");
+  expect(inner.querySelector("svg")!.style.width).toBe("16px");
+
+  for (const press of [{}, { button: "right" as const }, { modifiers: ["Shift" as const] }]) {
+    await userEvent.click(inlineButton()!, press);
+    const { intents } = drain(grabber);
+    expect(intents).toHaveLength(1);
+    expect(intents[0]).toMatchObject({
+      kind: "picker",
+      media: {
+        collection: null,
+        collectionArtist: null,
+        collectionType: null,
+        total: 1,
+        tracks: [{ artist: "The 1975, Guest", title: "About You" }],
+      },
+    });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(inner.title).toBe("Download audio");
+  await userEvent.hover(canvas);
+  expect(pill()).toBeNull();
+});
+
+test("a Spotify playlist gets one icon beside its actions, naming its own songs", async () => {
+  const songs = [1, 2, 3, 4].map((i) => row(i, `Song ${i}`, `Artist ${i}`)).join("");
+  const grabber = install("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
+  const holder = playlist(songs, 215);
+  for (let i = 0; i < 4; i += 1) drain(grabber);
+  expect(anchored()).toHaveLength(2);
+  const more = holder.querySelector("[data-testid='more-button']")!;
+  const own = more.nextElementSibling as HTMLElement;
+  expect(own.tagName.toLowerCase()).toBe("zephium-post-download");
+  await userEvent.click(own);
+  const { intents } = drain(grabber);
+  expect(intents[0]?.media).toMatchObject({
+    title: "Road trip",
+    collection: "Road trip",
+    // Who made a playlist is no artist of its songs.
+    collectionArtist: null,
+    collectionType: "playlist",
+    total: 214,
+    tracks: [1, 2, 3, 4].map((i) => ({ artist: `Artist ${i}`, title: `Song ${i}` })),
+  });
+});
+
+test("an album names its artists, also for the rows that leave them out", async () => {
+  const press = async (creators: string[]) => {
+    const grabber = install("https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy");
+    const bare = row(1, "Song 1", "x").replace(/<a href="\/artist[^>]*>x<\/a>/, "");
+    const holder = playlist(bare + row(2, "Song 2", "Guest"), 3, creators);
+    drain(grabber);
+    const more = holder.querySelector("[data-testid='more-button']")!;
+    await userEvent.click(more.nextElementSibling as HTMLElement);
+    const media = drain(grabber).intents[0]?.media;
+    drain(grabber, false);
+    holder.remove();
+    return media;
+  };
+  expect(await press(["AC/DC", "Friend", "AC/DC"])).toMatchObject({
+    collection: "Road trip",
+    collectionArtist: "AC/DC, Friend",
+    collectionType: "album",
+    tracks: [
+      { artist: "AC/DC, Friend", title: "Song 1" },
+      { artist: "Guest", title: "Song 2" },
+    ],
+  });
+  expect(await press([])).toMatchObject({
+    collectionArtist: null,
+    collectionType: "album",
+    tracks: [{ artist: "Guest", title: "Song 2" }],
+  });
+});
+
+test("rows Spotify unloaded while scrolling are kept, in order, up to the cap", async () => {
+  const grabber = install("https://open.spotify.com/intl-id/album/4aawyAB9vmqN3uQ7FjRGTy");
+  const holder = playlist("", 81);
+  const list = holder.querySelector("[data-testid='playlist-tracklist']")!;
+  const show = (from: number, to: number, prefix = "Song") => {
+    list.innerHTML = Array.from({ length: to - from + 1 }, (_, i) =>
+      row(from + i, `${prefix} ${from + i}`, "Artist"),
+    ).join("");
+    drain(grabber);
+  };
+  const press = async () => {
+    const more = holder.querySelector("[data-testid='more-button']")!;
+    await userEvent.click(more.nextElementSibling as HTMLElement);
+    return drain(grabber).intents[0]!.media;
+  };
+  show(31, 80);
+  show(1, 30);
+  let named = await press();
+  expect(named.tracks).toHaveLength(50);
+  expect(named.tracks![0]!.title).toBe("Song 1");
+  expect(named.tracks![49]!.title).toBe("Song 50");
+  expect(named.total).toBe(80);
+  // Sorted anew: the remembered order is gone.
+  show(1, 3, "Other");
+  named = await press();
+  expect(named.tracks!.map((t) => t.title)).toEqual(["Other 1", "Other 2", "Other 3"]);
+});
+
+test("Spotify's icons follow its rebuilt bar and leave with the grabber", () => {
+  const grabber = install("https://open.spotify.com/artist/1");
+  const holder = playlist(row(1, "Song", "Artist"), 2);
+  drain(grabber);
+  // Only a playlist's or an album's action bar gets one.
+  expect(anchored()).toHaveLength(1);
+  const right = holder.querySelector("#right")!;
+  right.querySelector("[data-testid='control-button-queue']")!.remove();
+  drain(grabber);
+  expect(anchored()).toHaveLength(1);
+  expect(right.querySelector("[data-testid='lyrics-button']")!.nextElementSibling).toBe(
+    inlineButton(),
+  );
+  drain(grabber, false);
+  expect(getComputedStyle(inlineButton()!).display).toBe("none");
 });

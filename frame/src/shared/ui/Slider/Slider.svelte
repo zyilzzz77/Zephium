@@ -91,7 +91,8 @@
     oncommit?.(value);
   }
   function edit() {
-    if (disabled) return;
+    // The slim form shows its value but has no field to type one in.
+    if (disabled || slim) return;
     draft = String(value);
     editing = true;
   }

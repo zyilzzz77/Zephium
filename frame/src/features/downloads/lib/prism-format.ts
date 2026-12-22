@@ -7,19 +7,14 @@ import type {
 } from "$shared/ipc/bindings";
 import * as m from "$shared/i18n/messages";
 import { formatDownloadBytes } from "$domain/downloads";
+import { formatTimeLeft } from "./transfer";
 
 /** Bytes as a short size ("12.4 MB"). */
 export const formatBytes = (bytes: number) => formatDownloadBytes(String(Math.round(bytes)));
 
-export type PrismFilter = "all" | "active" | "media" | "completed" | "stopped";
+export type PrismFilter = "all" | "active" | "media" | "files" | "paused";
 
-export const PRISM_FILTERS: readonly PrismFilter[] = [
-  "all",
-  "active",
-  "media",
-  "completed",
-  "stopped",
-];
+export const PRISM_FILTERS: readonly PrismFilter[] = ["all", "active", "media", "files", "paused"];
 
 const RUNNING = new Set<PrismStatus>([
   "queued",
@@ -48,10 +43,10 @@ export function matchesFilter(job: PrismJobView, filter: PrismFilter): boolean {
       return RUNNING.has(job.status);
     case "media":
       return job.kind === "media";
-    case "completed":
-      return job.status === "completed";
-    case "stopped":
-      return job.status === "paused" || job.status === "failed";
+    case "files":
+      return job.kind === "file";
+    case "paused":
+      return job.status === "paused";
     default:
       return true;
   }
@@ -66,17 +61,28 @@ export function matchesSearch(job: PrismJobView, query: string): boolean {
 }
 
 export function filterCounts(jobs: readonly PrismJobView[]): Record<PrismFilter, number> {
-  const counts: Record<PrismFilter, number> = {
-    all: 0,
-    active: 0,
-    media: 0,
-    completed: 0,
-    stopped: 0,
-  };
+  const counts: Record<PrismFilter, number> = { all: 0, active: 0, media: 0, files: 0, paused: 0 };
   for (const job of jobs) {
     for (const filter of PRISM_FILTERS) if (matchesFilter(job, filter)) counts[filter] += 1;
   }
   return counts;
+}
+
+const GROUPS = ["active", "paused", "today", "earlier"] as const;
+export type PrismGroup = { key: (typeof GROUPS)[number]; jobs: PrismJobView[] };
+
+/** The list as it reads down the page: what is running, what waits for the
+ *  person, then the rest by the day it began. Each keeps the jobs' order. */
+export function groupJobs(jobs: readonly PrismJobView[], now: Date): PrismGroup[] {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+  const keyOf = (job: PrismJobView): PrismGroup["key"] => {
+    if (isRunning(job)) return "active";
+    if (job.status === "paused") return "paused";
+    return (job.created_at ?? 0) >= midnight ? "today" : "earlier";
+  };
+  return GROUPS.map((key) => ({ key, jobs: jobs.filter((job) => keyOf(job) === key) })).filter(
+    (group) => group.jobs.length > 0,
+  );
 }
 
 /** Share done in `0..=1`, or `undefined` while the size is unknown. */
@@ -163,26 +169,28 @@ export const isAudioPreset = (preset: VideoPreset) => AUDIO_PRESETS.includes(pre
 /** The metadata line under a job's name. */
 export function jobLine(job: PrismJobView): string {
   if (job.status === "failed" && job.error) return errorLabel(job.error);
-  const parts: string[] = [];
   const total = job.total_bytes ?? 0;
   const done = job.bytes_done ?? 0;
+  const parts: string[] = [];
   if (job.status === "completed") {
     parts.push(statusLabel(job.status));
     if (total || done) parts.push(formatBytes(total || done));
-    return parts.join(", ");
+  } else {
+    if (total > 0) parts.push(`${formatBytes(done)} / ${formatBytes(total)}`);
+    else if (done > 0) parts.push(formatBytes(done));
+    // The bar already says a plain download is under way; any other step, or
+    // one with no number yet, is named.
+    if (job.status !== "downloading" || !parts.length) parts.unshift(statusLabel(job.status));
+    if (isRunning(job)) {
+      const speed = formatSpeed(job.speed_bps);
+      if (speed) parts.push(speed);
+      if (job.eta_secs && job.eta_secs > 0 && Number.isFinite(job.eta_secs))
+        parts.push(m.prism_eta({ time: formatTimeLeft(job.eta_secs) }));
+    }
   }
-  parts.push(statusLabel(job.status));
-  if (total > 0) parts.push(`${formatBytes(done)} / ${formatBytes(total)}`);
-  else if (done > 0) parts.push(formatBytes(done));
-  if (isRunning(job)) {
-    const speed = formatSpeed(job.speed_bps);
-    if (speed) parts.push(speed);
-    const eta = formatDuration(job.eta_secs);
-    if (eta && (job.eta_secs ?? 0) > 0) parts.push(m.prism_eta({ time: eta }));
-    if (job.active_connections > 1)
-      parts.push(m.prism_connections({ count: String(job.active_connections) }));
-  }
-  return parts.join(", ");
+  // Spotify names a song; its audio is found on YouTube.
+  if (job.media_site === "spotify") parts.push(m.prism_via_youtube());
+  return parts.join(" · ");
 }
 
 export type SegmentSlice = { left: number; width: number; filled: number; status: string };

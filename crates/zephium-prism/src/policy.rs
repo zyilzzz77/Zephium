@@ -54,6 +54,7 @@ pub enum MediaSite {
     Tiktok,
     Instagram,
     Facebook,
+    Spotify,
     Video,
 }
 
@@ -64,6 +65,7 @@ impl MediaSite {
             Self::Tiktok => "tiktok",
             Self::Instagram => "instagram",
             Self::Facebook => "facebook",
+            Self::Spotify => "spotify",
             Self::Video => "video",
         }
     }
@@ -74,6 +76,7 @@ impl MediaSite {
             "tiktok" => Self::Tiktok,
             "instagram" => Self::Instagram,
             "facebook" => Self::Facebook,
+            "spotify" => Self::Spotify,
             "video" => Self::Video,
             _ => return None,
         })
@@ -96,6 +99,8 @@ pub fn media_site(url: &Url) -> MediaSite {
         MediaSite::Instagram
     } else if host_is(&host, "facebook.com") || host == "fb.watch" {
         MediaSite::Facebook
+    } else if host_is(&host, "spotify.com") {
+        MediaSite::Spotify
     } else {
         MediaSite::Video
     }
@@ -186,6 +191,8 @@ mod tests {
             site("https://web.facebook.com/watch?v=1"),
             MediaSite::Facebook
         );
+        assert_eq!(site("https://open.spotify.com/track/1"), MediaSite::Spotify);
+        assert_eq!(site("https://notspotify.com/x"), MediaSite::Video);
         assert_eq!(site("https://notyoutube.com/x"), MediaSite::Video);
         assert_eq!(site("https://youtube.com.evil.example/x"), MediaSite::Video);
     }

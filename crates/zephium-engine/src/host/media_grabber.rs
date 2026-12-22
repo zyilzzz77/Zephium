@@ -20,6 +20,10 @@ const MAX_TITLE_CHARS: usize = 300;
 const MAX_RAW: usize = 512 * 1024;
 /// Most items of one post (a carousel, a photo post) a press may name.
 pub const MAX_POST_IMAGES: usize = 30;
+/// Most songs of one playlist or album a press may name.
+pub const MAX_GRABBED_TRACKS: usize = 50;
+/// The one site whose songs are named, never fetched.
+const TRACKS_HOST: &str = "open.spotify.com";
 
 /// One video the page shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,11 +44,42 @@ pub enum MediaIntentKind {
     Picker,
 }
 
+/// A song as the page's text names it. Untrusted text, only bounded here:
+/// the host cleans it before it can name a search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrabbedTrack {
+    pub artist: String,
+    pub title: String,
+}
+
+/// What a press on Spotify lists its songs as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrabbedCollection {
+    Album,
+    Playlist,
+}
+
+/// The songs of a press on Spotify: names only, never an audio address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrabbedTracks {
+    /// The playlist's or album's name; `None` for the song now playing.
+    pub collection: Option<String>,
+    /// The album's artist, when the page names one.
+    pub collection_artist: Option<String>,
+    pub collection_type: Option<GrabbedCollection>,
+    /// At most [`MAX_GRABBED_TRACKS`], in the page's order.
+    pub tracks: Vec<GrabbedTrack>,
+    /// How many songs the page says the list has.
+    pub total: u32,
+}
+
 /// A trusted press of the pill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaIntent {
     pub kind: MediaIntentKind,
     pub media: GrabbedMedia,
+    /// Set for every press on Spotify and for no other site's.
+    pub tracks: Option<GrabbedTracks>,
 }
 
 /// What one poll of a tab found.
@@ -151,20 +186,65 @@ fn field(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
+/// A bounded line of page text; `None` when blank.
+fn text_of(value: &Value, key: &str) -> Option<String> {
+    let text: String = value
+        .get(key)?
+        .as_str()?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TITLE_CHARS)
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn names_tracks(media: &GrabbedMedia) -> bool {
+    url::Url::parse(&media.url)
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(TRACKS_HOST))
+}
+
+/// The songs a press names, bounded; `None` without any.
+fn tracks_of(raw: &Value) -> Option<GrabbedTracks> {
+    let named = raw.get("tracks")?.as_array()?;
+    let tracks: Vec<GrabbedTrack> = named
+        .iter()
+        .take(MAX_GRABBED_TRACKS)
+        .filter_map(|track| {
+            Some(GrabbedTrack {
+                artist: text_of(track, "artist")?,
+                title: text_of(track, "title")?,
+            })
+        })
+        .collect();
+    if tracks.is_empty() {
+        return None;
+    }
+    let total = raw
+        .get("total")
+        .and_then(Value::as_u64)
+        .and_then(|t| u32::try_from(t).ok())
+        .unwrap_or(0)
+        .max(tracks.len() as u32);
+    Some(GrabbedTracks {
+        collection: text_of(raw, "collection"),
+        collection_artist: text_of(raw, "collectionArtist"),
+        collection_type: match raw.get("collectionType").and_then(Value::as_str) {
+            Some("album") => Some(GrabbedCollection::Album),
+            Some("playlist") => Some(GrabbedCollection::Playlist),
+            _ => None,
+        },
+        tracks,
+        total,
+    })
+}
+
 fn media_of(raw: &Value) -> Option<GrabbedMedia> {
     let url = web_url(field(raw, "url"))?;
     let site = match raw.get("site").and_then(Value::as_str) {
-        Some(s @ ("youtube" | "tiktok" | "instagram" | "facebook")) => s.to_string(),
+        Some(s @ ("youtube" | "tiktok" | "instagram" | "facebook" | "spotify")) => s.to_string(),
         _ => "video".to_string(),
     };
-    let title = field(raw, "title")
-        .map(|t| {
-            t.chars()
-                .filter(|c| !c.is_control())
-                .take(MAX_TITLE_CHARS)
-                .collect::<String>()
-        })
-        .filter(|t| !t.trim().is_empty());
+    let title = text_of(raw, "title");
     Some(GrabbedMedia {
         url,
         site,
@@ -229,9 +309,18 @@ pub(crate) fn parse_drain(raw: &str) -> (Vec<GrabbedMedia>, Vec<MediaIntent>) {
                 Some("picker") => MediaIntentKind::Picker,
                 _ => return None,
             };
+            let raw = i.get("media")?;
+            let media = media_of(raw)?;
+            // Spotify's own media is never downloadable: a press there must
+            // name songs, and no other page may name any.
+            let tracks = tracks_of(raw).filter(|_| names_tracks(&media));
+            if tracks.is_none() && (names_tracks(&media) || media.site == "spotify") {
+                return None;
+            }
             Some(MediaIntent {
                 kind,
-                media: media_of(i.get("media")?)?,
+                media,
+                tracks,
             })
         })
         .collect();
@@ -552,6 +641,73 @@ mod tests {
         assert_eq!(media[1].images.len(), MAX_POST_IMAGES);
         assert!(media[2].images.is_empty());
         assert!(media[3].images.is_empty());
+    }
+
+    #[test]
+    fn a_spotify_press_names_bounded_songs_and_no_other_site_can() {
+        let press = |url: &str, site: &str, extra: Value| {
+            let mut media = serde_json::json!({"url": url, "site": site});
+            if let (Some(to), Some(from)) = (media.as_object_mut(), extra.as_object()) {
+                to.extend(from.clone());
+            }
+            let raw = serde_json::json!({
+                "media": [],
+                "intents": [{"kind": "picker", "media": media}]
+            });
+            parse_drain(&raw.to_string()).1
+        };
+        let songs = |n: usize| -> Vec<Value> {
+            (0..n)
+                .map(|i| serde_json::json!({"artist": "A", "title": format!("S{i}")}))
+                .collect()
+        };
+        let list = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+        let found = press(
+            list,
+            "spotify",
+            serde_json::json!({
+                "collection": "Mix\u{0}", "collectionArtist": "x".repeat(5000),
+                "collectionType": "album", "total": 214, "tracks": songs(80)
+            }),
+        );
+        let tracks = found[0].tracks.as_ref().unwrap();
+        assert_eq!(tracks.tracks.len(), MAX_GRABBED_TRACKS);
+        assert_eq!(tracks.total, 214);
+        assert_eq!(tracks.collection.as_deref(), Some("Mix"));
+        let artist = tracks.collection_artist.as_deref();
+        assert_eq!(artist.map(str::len), Some(MAX_TITLE_CHARS));
+        assert_eq!(tracks.collection_type, Some(GrabbedCollection::Album));
+
+        let odd = press(
+            list,
+            "spotify",
+            serde_json::json!({"collectionType": "../x", "total": -4, "tracks": [
+                {"artist": "A"}, {"artist": " ", "title": "x"}, 7,
+                {"artist": "x".repeat(5000), "title": "T"}
+            ]}),
+        );
+        let tracks = odd[0].tracks.as_ref().unwrap();
+        assert_eq!((tracks.tracks.len(), tracks.total), (1, 1));
+        assert_eq!(
+            (&tracks.collection_artist, tracks.collection_type),
+            (&None, None)
+        );
+        assert_eq!(tracks.tracks[0].artist.len(), MAX_TITLE_CHARS);
+
+        // No songs: nothing to do, and never the page's own address.
+        assert!(press(list, "spotify", serde_json::json!({"tracks": []})).is_empty());
+        assert!(press(list, "video", serde_json::json!({})).is_empty());
+        for url in [
+            "https://evil.example/",
+            "http://open.spotify.com/",
+            "https://open.spotify.com.evil.example/",
+        ] {
+            let tracks = serde_json::json!({"tracks": songs(1)});
+            assert!(press(url, "spotify", tracks.clone()).is_empty(), "{url}");
+            assert!(press(url, "video", tracks)
+                .iter()
+                .all(|i| i.tracks.is_none()));
+        }
     }
 
     #[test]

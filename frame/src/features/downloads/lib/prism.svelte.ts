@@ -1,6 +1,8 @@
 import * as m from "$shared/i18n/messages";
 import {
   commands,
+  type AudioLookupView,
+  type AudioTrackView,
   type DetectedMediaView,
   type MediaProbeView,
   type MediaRefusal,
@@ -24,6 +26,13 @@ let spaceName = $state("");
 let spaceId = $state<string | null>(null);
 /** Job events of other Spaces are not this list's. */
 let spaceProfile: string | null = null;
+/** Each Space's preferences as native last gave them: what the next save
+ *  changes, whichever Space is shown by then. */
+const savedSettings: Record<string, PrismSettings | undefined> = {};
+/** Saves run one at a time, each over the one before it. */
+let saving: Promise<unknown> = Promise.resolve();
+let savesWaiting = 0;
+let savesDone = 0;
 let folder = $state<string | null>(null);
 let loading = $state(false);
 let failed = $state(false);
@@ -35,8 +44,12 @@ let toolsProgress = $state<ToolInstallProgress | null>(null);
 
 /** Videos the page of each tab shows. */
 const detected = $state<Record<string, DetectedMediaView[]>>({});
-/** The video the Quality Picker is open for. */
-let picker = $state<{ tabId: string | null; media: DetectedMediaView } | null>(null);
+/** The video, or the songs to look up, the Quality Picker is open for. */
+let picker = $state<{
+  tabId: string | null;
+  media: DetectedMediaView;
+  lookup: AudioLookupView | null;
+} | null>(null);
 let notice = $state<{
   message: string;
   tone: "neutral" | "success" | "danger";
@@ -52,6 +65,7 @@ const MEDIA_SITES: Record<string, () => string> = {
   tiktok: () => "TikTok",
   instagram: () => "Instagram",
   facebook: () => "Facebook",
+  spotify: () => "Spotify",
   video: m.prism_site_video,
 };
 
@@ -65,6 +79,11 @@ function noticeFor(payload: PrismNotice): string {
   switch (payload.kind) {
     case "media_started":
       return m.prism_notice_media_started({ site });
+    case "audio_started":
+      // Spotify only names a song; its audio is looked for on YouTube.
+      return payload.site === "spotify" && payload.title
+        ? m.prism_notice_audio_finding({ name: payload.title })
+        : m.prism_notice_audio_started({ site });
     case "file_taken_over":
       return m.prism_notice_file_taken_over({ name: payload.title ?? "" });
     case "needs_tools":
@@ -144,8 +163,8 @@ export const prism = {
       if (media.length) detected[tab_id] = media;
       else delete detected[tab_id];
     });
-    listen(events.prismPickerRequested, ({ tab_id, media }) => {
-      picker = { tabId: tab_id, media };
+    listen(events.prismPickerRequested, ({ tab_id, media, lookup }) => {
+      picker = { tabId: tab_id, media, lookup: lookup ?? null };
     });
     listen(events.prismNotice, (payload) => {
       notice = {
@@ -169,6 +188,7 @@ export const prism = {
 
   async load(space: string | null = null) {
     loading = true;
+    const savesBefore = savesDone;
     try {
       const view = await commands.prismDownloadsList(space);
       failed = view === null;
@@ -176,7 +196,11 @@ export const prism = {
         spaceId = view.space_id;
         spaceProfile = view.storage_profile;
         spaceName = view.space_name;
-        settings = view.settings;
+        // A list read around a save may still hold what the save replaced.
+        const settled = savesWaiting === 0 && savesDone === savesBefore;
+        const saved = settled ? undefined : savedSettings[view.space_id];
+        savedSettings[view.space_id] = saved ?? view.settings;
+        settings = saved ?? view.settings;
         folder = view.folder;
         jobs = Object.fromEntries(view.jobs.map((job) => [job.id, job]));
       }
@@ -304,11 +328,46 @@ export const prism = {
     return applyStart(result);
   },
 
+  /** Queues the songs chosen `from` a page's list: each is looked up by name
+   *  and saved as audio, several of them in the list's own folder. */
+  async lookUpSongs(tracks: readonly AudioTrackView[], preset: VideoPreset, from: AudioLookupView) {
+    const result = await commands.prismAudioLookup({
+      space_id: null,
+      tracks: [...tracks],
+      preset,
+      collection: from.collection,
+      collection_artist: from.collection_artist,
+      collection_type: from.collection_type,
+    });
+    if (result.kind === "refused") {
+      notice = { message: m.prism_notice_refused(), tone: "danger", jobId: null };
+      return false;
+    }
+    if (result.kind === "needs_tools") {
+      notice = { message: m.prism_notice_needs_tools_audio(), tone: "neutral", jobId: null };
+      return true;
+    }
+    for (const job of result.jobs) jobs[job.id] = job;
+    notice = {
+      message: m.prism_notice_lookup_started({ count: String(result.jobs.length) }),
+      tone: "neutral",
+      jobId: result.jobs[0]?.id ?? null,
+    };
+    return true;
+  },
+
   async act(id: string, action: PrismJobAction) {
     const ok = await commands
       .prismDownloadAction({ space_id: spaceId, id, action })
       .catch(() => false);
     if (ok && action === "remove") delete jobs[id];
+    return ok;
+  },
+
+  /** Opens the folder the shown Space's downloads are saved in. */
+  async openFolder() {
+    const ok = await commands.prismOpenFolder(spaceId).catch(() => false);
+    if (!ok) notice = { message: m.prism_open_folder_failed(), tone: "danger", jobId: null };
     return ok;
   },
 
@@ -320,25 +379,58 @@ export const prism = {
     return ok;
   },
 
-  /** Saves the Space's preferences. The fallback key is only ever sent
-   *  here, typed: `key` replaces the stored one, `keepKey: false` with no
-   *  key forgets it, and the native side never sends it back. */
-  async saveSettings(
-    next: PrismSettings,
+  /** Saves a change to the shown Space's preferences, over whatever the
+   *  saves before it left. The fallback key is only ever sent here, typed:
+   *  `key` replaces the stored one, `keepKey: false` with no key forgets it,
+   *  and the native side never sends it back. */
+  saveSettings(
+    change: Partial<PrismSettings>,
     fallbackKey: { key: string | null; keepKey: boolean } = {
       key: null,
       keepKey: true,
     },
-  ) {
-    const saved = await commands
-      .prismSettingsSave(spaceId, next, fallbackKey.key, fallbackKey.keepKey)
-      .catch(() => null);
-    if (saved) settings = saved;
-    return saved !== null;
+  ): Promise<boolean> {
+    const space = spaceId;
+    if (space === null) return Promise.resolve(false);
+    savesWaiting += 1;
+    const save = saving.then(async () => {
+      const current = savedSettings[space];
+      const saved = current
+        ? await commands
+            .prismSettingsSave(
+              space,
+              { ...current, ...change },
+              fallbackKey.key,
+              fallbackKey.keepKey,
+            )
+            .catch(() => null)
+        : null;
+      if (saved) savedSettings[space] = saved;
+      savesWaiting -= 1;
+      savesDone += 1;
+      // While a later change waits, its control already shows it. After the
+      // last, a fresh copy also puts back a control whose change was refused.
+      const latest = savedSettings[space];
+      if (savesWaiting === 0 && spaceId === space && latest) settings = { ...latest };
+      return saved !== null;
+    });
+    saving = save;
+    return save;
   },
 
-  openPicker(media: DetectedMediaView, tabId: string | null) {
-    picker = { tabId, media };
+  /** `saveSettings` for a control with no place of its own to say it failed. */
+  async changeSettings(change: Partial<PrismSettings>) {
+    const saved = await this.saveSettings(change);
+    if (!saved) notice = { message: m.prism_settings_failed(), tone: "danger", jobId: null };
+    return saved;
+  },
+
+  openPicker(
+    media: DetectedMediaView,
+    tabId: string | null,
+    lookup: AudioLookupView | null = null,
+  ) {
+    picker = { tabId, media, lookup };
   },
   closePicker() {
     picker = null;

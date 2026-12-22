@@ -33,24 +33,43 @@
   let checking = $state(false);
   let upstream = $state<UpstreamStatus | null>(null);
   let upstreamFailed = $state(false);
-  /** The address being edited; it follows the saved one until typed over. */
-  let baseUrl = $derived(s?.fallback_api_base_url ?? "");
+  // Each field being edited follows its own saved value until typed over;
+  // another setting's save leaves what is being typed alone.
+  let savedBaseUrl = $derived(s?.fallback_api_base_url ?? "");
+  let baseUrl = $derived(savedBaseUrl);
+  let savedSpeed = $derived(String(s?.speed_limit_kib ?? 0));
+  let speed = $derived(savedSpeed);
+  let savedMinSize = $derived(String(s?.accelerate_min_mib ?? 0));
+  let minSize = $derived(savedMinSize);
   let key = $state("");
   let keyBusy = $state(false);
   let keySaved = $state<"saved" | "removed" | "failed" | null>(null);
 
-  async function save(patch: Partial<PrismSettings>) {
-    const current = prism.settings();
-    if (!current) return false;
-    return prism.saveSettings({ ...current, ...patch });
-  }
+  const save = (patch: Partial<PrismSettings>) => prism.changeSettings(patch);
 
   const presetOptions = [...VIDEO_PRESETS, ...AUDIO_PRESETS].map((value) => ({
     value,
     label: presetLabel(value),
   }));
 
-  const wholeNumber = (raw: string) => Math.max(0, Math.round(Number(raw) || 0));
+  /** Largest number the native side reads; it caps each setting itself. */
+  const MAX_NUMBER = 0xffff_ffff;
+  const wholeNumber = (raw: string) =>
+    Math.min(MAX_NUMBER, Math.max(0, Math.round(Number(raw) || 0)));
+
+  async function saveSpeed() {
+    const typed = wholeNumber(speed);
+    speed = String(typed);
+    const saved = await save({ speed_limit_kib: typed });
+    if (!saved && speed === String(typed)) speed = savedSpeed;
+  }
+
+  async function saveMinSize() {
+    const typed = wholeNumber(minSize);
+    minSize = String(typed);
+    const saved = await save({ accelerate_min_mib: typed });
+    if (!saved && minSize === String(typed)) minSize = savedMinSize;
+  }
 
   async function checkUpdates() {
     if (checking) return;
@@ -82,10 +101,8 @@
     if (!typed || keyBusy) return;
     keyBusy = true;
     try {
-      const current = prism.settings();
       const ok =
-        current !== null &&
-        (await prism.saveSettings(current, { key: typed, keepKey: true })) &&
+        (await prism.saveSettings({}, { key: typed, keepKey: true })) &&
         prism.settings()?.has_fallback_api_key === true;
       keySaved = ok ? "saved" : "failed";
       if (ok) key = "";
@@ -98,13 +115,10 @@
     if (keyBusy) return;
     keyBusy = true;
     try {
-      const current = prism.settings();
-      const ok =
-        current !== null &&
-        (await prism.saveSettings(
-          { ...current, fallback_api_enabled: false },
-          { key: null, keepKey: false },
-        ));
+      const ok = await prism.saveSettings(
+        { fallback_api_enabled: false },
+        { key: null, keepKey: false },
+      );
       keySaved = ok ? "removed" : "failed";
     } finally {
       keyBusy = false;
@@ -120,24 +134,28 @@
         title={m.prism_setting_connections()}
         description={m.prism_setting_connections_help()}
       >
-        <Slider
-          label={m.prism_setting_connections()}
-          slim
-          min={1}
-          max={32}
-          value={s.max_connections}
-          oncommit={(value) => void save({ max_connections: value })}
-        />
+        <div class="slider">
+          <Slider
+            label={m.prism_setting_connections()}
+            slim
+            min={1}
+            max={32}
+            value={s.max_connections}
+            oncommit={(value) => void save({ max_connections: value })}
+          />
+        </div>
       </SettingsRow>
       <SettingsRow settingId="downloads.prism.concurrent" title={m.prism_setting_concurrent()}>
-        <Slider
-          label={m.prism_setting_concurrent()}
-          slim
-          min={1}
-          max={10}
-          value={s.max_concurrent}
-          oncommit={(value) => void save({ max_concurrent: value })}
-        />
+        <div class="slider">
+          <Slider
+            label={m.prism_setting_concurrent()}
+            slim
+            min={1}
+            max={10}
+            value={s.max_concurrent}
+            oncommit={(value) => void save({ max_concurrent: value })}
+          />
+        </div>
       </SettingsRow>
       <SettingsRow
         settingId="downloads.prism.speed"
@@ -150,9 +168,8 @@
           type="number"
           min="0"
           inputmode="numeric"
-          value={String(s.speed_limit_kib)}
-          onchange={(event) =>
-            void save({ speed_limit_kib: wholeNumber(event.currentTarget.value) })}
+          bind:value={speed}
+          onchange={() => void saveSpeed()}
         />
       </SettingsRow>
       <SettingsRow
@@ -175,9 +192,8 @@
           min="0"
           inputmode="numeric"
           disabled={!s.accelerate_browser_downloads}
-          value={String(s.accelerate_min_mib)}
-          onchange={(event) =>
-            void save({ accelerate_min_mib: wholeNumber(event.currentTarget.value) })}
+          bind:value={minSize}
+          onchange={() => void saveMinSize()}
         />
       </SettingsRow>
     </SettingsGroup>
@@ -378,6 +394,12 @@
 <style>
   .prism-settings {
     display: contents;
+  }
+
+  /* A row's control is as wide as its content, and a slim slider has no
+     width of its own to give it. */
+  .slider {
+    width: 240px;
   }
 
   .key {

@@ -15,6 +15,7 @@ const native = vi.hoisted(() => ({
   install: vi.fn(),
   probe: vi.fn(),
   download: vi.fn(),
+  lookup: vi.fn(),
   list: vi.fn(),
   action: vi.fn(),
   bulk: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     prismToolsInstallOrUpdate: native.install,
     prismMediaProbe: native.probe,
     prismMediaDownload: native.download,
+    prismAudioLookup: native.lookup,
     prismDownloadsList: native.list,
     prismDownloadAction: native.action,
     prismDownloadsBulk: native.bulk,
@@ -264,7 +266,7 @@ test("the manager lists the Space's jobs with counts, filters and actions", asyn
     expect.objectContaining({ id: "c", action: "resume" }),
   );
 
-  await userEvent.click(page.getByRole("radio", { name: "Videos & audio 1" }));
+  await userEvent.click(page.getByRole("radio", { name: "Media 1" }));
   await expect.element(page.getByText("Clip")).toBeVisible();
   await expect.element(page.getByText("setup.exe")).not.toBeInTheDocument();
 
@@ -403,4 +405,163 @@ test("a TikTok photo post with no fallback API says how to save it", async () =>
     .toBeVisible();
   await expect.element(page.getByText(/download button on the TikTok page/)).toBeVisible();
   expect(prism.notice()?.tone).toBe("danger");
+});
+
+const spotify = {
+  url: "https://open.spotify.com/playlist/1",
+  site: "spotify" as const,
+  title: "Road trip",
+  thumbnail_url: null,
+};
+const single = { collection: null, collection_artist: null, collection_type: null, folder: null };
+const roadTrip = {
+  collection: "Road trip",
+  collection_artist: null,
+  collection_type: "playlist" as const,
+  folder: "Road trip",
+};
+const songs = [1, 2, 3].map((i) => ({ artist: `Artist ${i}`, title: `Song ${i}` }));
+const started = (count: number) => ({
+  kind: "started",
+  jobs: songs
+    .slice(0, count)
+    .map((s, i) => job({ id: `L${i}`, kind: "media", page_title: s.title })),
+});
+
+test("a single song opens on Audio and is looked up by name, never read", async () => {
+  await prism.load();
+  native.lookup.mockResolvedValue(started(1));
+  render(QualityPicker);
+  native.listeners.get("picker")!({
+    payload: {
+      tab_id: "tab-1",
+      media: { ...spotify, title: "Artist 1 - Song 1" },
+      lookup: { ...single, tracks: songs.slice(0, 1), total: 1 },
+    },
+  });
+  await expect.element(page.getByRole("dialog", { name: "Download audio" })).toBeVisible();
+  await expect.element(page.getByText("Artist 1 - Song 1")).toBeVisible();
+  await expect.element(page.getByRole("radio", { name: "Audio" })).toBeChecked();
+  await expect.element(page.getByRole("radio", { name: "Video" })).toBeDisabled();
+  await expect.element(page.getByRole("radio", { name: "MP3, 320 kbps" })).toBeChecked();
+  await expect.element(page.getByRole("checkbox")).not.toBeInTheDocument();
+  await userEvent.click(page.getByRole("button", { name: "Download", exact: true }));
+  expect(native.lookup).toHaveBeenCalledWith({
+    space_id: null,
+    tracks: songs.slice(0, 1),
+    preset: "mp3_320k",
+    collection: null,
+    collection_artist: null,
+    collection_type: null,
+  });
+  expect(native.probe).not.toHaveBeenCalled();
+  expect(native.download).not.toHaveBeenCalled();
+  await expect
+    .element(page.getByRole("dialog", { name: "Download audio" }))
+    .not.toBeInTheDocument();
+});
+
+test("a playlist queues only the chosen songs in the chosen format", async () => {
+  await prism.load();
+  native.lookup.mockResolvedValue(started(2));
+  render(QualityPicker);
+  prism.openPicker(spotify, "tab-1", { ...roadTrip, tracks: songs, total: 214 });
+  await expect.element(page.getByText("Songs: 3")).toBeVisible();
+  await expect.element(page.getByText(/Showing 3 of 214 songs/)).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Deselect all", exact: true }));
+  await expect.element(page.getByRole("button", { name: "Download songs (0)" })).toBeDisabled();
+  await userEvent.click(page.getByRole("button", { name: "Select all", exact: true }));
+  await userEvent.click(page.getByRole("checkbox", { name: "Artist 2 - Song 2" }));
+  await userEvent.click(page.getByRole("radio", { name: /M4A/ }));
+  await userEvent.click(page.getByRole("button", { name: "Download songs (2)" }));
+  expect(native.lookup).toHaveBeenCalledWith({
+    space_id: null,
+    tracks: [songs[0], songs[2]],
+    preset: "m4a",
+    collection: "Road trip",
+    collection_artist: null,
+    collection_type: "playlist",
+  });
+  expect(prism.jobs()).toHaveLength(2);
+  expect(prism.notice()?.message).toBe("Finding songs on YouTube: 2");
+});
+
+test("a refused lookup keeps the songs open and says so", async () => {
+  await prism.load();
+  native.lookup.mockResolvedValue({ kind: "refused" });
+  render(QualityPicker);
+  prism.openPicker(spotify, null, { ...roadTrip, tracks: songs, total: 3 });
+  await userEvent.click(page.getByRole("button", { name: "Download songs (3)" }));
+  await expect.element(page.getByRole("dialog", { name: "Download audio" })).toBeVisible();
+  expect(prism.notice()?.tone).toBe("danger");
+});
+
+test("an album says which folder its songs go to, and hands its names on", async () => {
+  await prism.load();
+  native.lookup.mockResolvedValue({ kind: "needs_tools" });
+  render(QualityPicker);
+  const album = {
+    collection: "Back/Black",
+    collection_artist: "AC/DC",
+    collection_type: "album" as const,
+    folder: "AC-DC - Back-Black",
+  };
+  prism.openPicker(spotify, null, { ...album, tracks: songs.slice(0, 2), total: 2 });
+  await expect
+    .element(page.getByText(`Saves to ${prism.folder()}\\AC-DC - Back-Black`))
+    .toBeVisible();
+  // One song of it alone goes to the folder itself.
+  await userEvent.click(page.getByRole("checkbox", { name: "Artist 2 - Song 2" }));
+  await expect.element(page.getByText(`Saves to ${prism.folder()}`, { exact: true })).toBeVisible();
+  await userEvent.click(page.getByRole("checkbox", { name: "Artist 2 - Song 2" }));
+  await userEvent.click(page.getByRole("button", { name: "Download songs (2)" }));
+  expect(native.lookup).toHaveBeenCalledWith({
+    space_id: null,
+    tracks: songs.slice(0, 2),
+    preset: "mp3_320k",
+    collection: "Back/Black",
+    collection_artist: "AC/DC",
+    collection_type: "album",
+  });
+  // Waiting for the tools, and still about songs.
+  expect(prism.notice()?.message).toMatch(/^Install media tools to download this audio/);
+});
+
+test("songs that begin once the tools are ready are called audio", () => {
+  render(PrismChrome, { onopen: vi.fn() });
+  const say = (site: string | null, title: string | null) =>
+    native.listeners.get("notice")?.({
+      payload: { kind: "audio_started", site, title, job_id: "j" },
+    });
+  say("spotify", "Road trip");
+  expect(prism.notice()?.message).toBe("Finding audio for Road trip on YouTube…");
+  say("tiktok", "Clip");
+  expect(prism.notice()?.message).toBe("Downloading audio from TikTok…");
+  say("spotify", null);
+  expect(prism.notice()?.message).toBe("Downloading audio from Spotify…");
+});
+
+test("a song found by name says Spotify, and that YouTube has its audio", async () => {
+  const song = { kind: "media" as const, page_title: "The 1975 - About You", format_preset: "m4a" };
+  native.list.mockResolvedValue({
+    space_id: "01J000000000000000000000S1",
+    space_name: "Work",
+    storage_profile: "01J000000000000000000000SP",
+    settings,
+    folder: null,
+    jobs: [
+      job({ ...song, id: "s", media_site: "spotify", status: "downloading_audio" }),
+      job({ ...song, id: "y", page_title: "Clip", media_site: "youtube", status: "completed" }),
+    ],
+  });
+  await prism.load();
+  render(PrismDownloads);
+  const container = document;
+  await expect.element(page.getByText("The 1975 - About You")).toBeVisible();
+  const badges = [...container.querySelectorAll(".site")].map((el) => el.textContent?.trim());
+  expect(badges).toEqual(["Spotify", "YouTube"]);
+  const row = container.querySelector("li[data-status='downloading_audio']")!;
+  expect(row.textContent).toMatch(/via YouTube/);
+  expect(row.textContent).toMatch(/Downloading audio/);
+  expect(container.querySelector("li[data-status='completed']")!.textContent).not.toMatch(/via/);
 });

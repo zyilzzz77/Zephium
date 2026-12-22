@@ -801,6 +801,11 @@ export const commands = {
 	prismDownloadStart: (input: PrismFileInput) => __TAURI_INVOKE<PrismStartResult>("prism_download_start", { input }),
 	prismDownloadAction: (input: PrismJobActionInput) => __TAURI_INVOKE<boolean>("prism_download_action", { input }),
 	prismDownloadsBulk: (spaceId: string | null, action: PrismBulkAction) => __TAURI_INVOKE<boolean>("prism_downloads_bulk", { spaceId, action }),
+	/**
+	 *  Opens the folder the Space's downloads are saved in. The frame names only
+	 *  the Space, never a path.
+	 */
+	prismOpenFolder: (spaceId: string | null) => __TAURI_INVOKE<boolean>("prism_open_folder", { spaceId }),
 	prismSettingsSave: (spaceId: string | null, settings: PrismSettings, fallbackApiKey: string | null, keepExistingFallbackApiKey: boolean) => __TAURI_INVOKE<{
 	/**  Connections per file, `1..=32`. */
 	max_connections?: number,
@@ -862,6 +867,11 @@ export const commands = {
 	prismThumbnail: (input: PrismThumbnailInput) => __TAURI_INVOKE<string | null>("prism_thumbnail", { input }),
 	/**  Downloads a video with the given preset, or the Space's default. */
 	prismMediaDownload: (input: PrismMediaInput) => __TAURI_INVOKE<PrismStartResult>("prism_media_download", { input }),
+	/**
+	 *  Looks up the chosen songs by name and queues their audio, one job each;
+	 *  several songs of an album or a playlist share a folder of its name.
+	 */
+	prismAudioLookup: (input: PrismAudioLookupInput) => __TAURI_INVOKE<PrismAudioLookupResult>("prism_audio_lookup", { input }),
 	/**  One-click download with the Space's default preset. */
 	prismMediaQuickDownload: (input: PrismQuickInput) => __TAURI_INVOKE<PrismStartResult>("prism_media_quick_download", { input }),
 	/**  "Try via fallback API" from the Quality Picker. */
@@ -1222,6 +1232,29 @@ export type AddressCompletion = {
 	 *  phrase for `Search`.
 	 */
 	target: string,
+};
+
+/**  Songs a page named, to look up by name; nothing is taken from the page. */
+export type AudioLookupView = {
+	/**  The playlist's or album's name; none for a single song. */
+	collection: string | null,
+	/**  The album's artist. */
+	collection_artist: string | null,
+	collection_type: CollectionType | null,
+	/**  The folder several of them are saved in, inside the Space's own. */
+	folder: string | null,
+	tracks: AudioTrackView[],
+	/**
+	 *  How many songs the list has; more than `tracks` when the page had
+	 *  not loaded them all or the list is over the cap.
+	 */
+	total: number,
+};
+
+/**  A song by name, cleaned. */
+export type AudioTrackView = {
+	artist: string,
+	title: string,
 };
 
 /**  Payment card save input. Intentionally has ZERO CVV/CVC fields. */
@@ -1631,6 +1664,9 @@ export type ClosedTabView = {
 	title: string,
 	icon: IconRef | null,
 };
+
+/**  What a page listed songs as. */
+export type CollectionType = "album" | "playlist";
 
 /**
  *  What accepting a completion means: go to a canonical address or search for
@@ -2348,7 +2384,7 @@ export type MediaProbeView = {
 export type MediaRefusal = "invalid_url" | "tools_missing" | "unsupported" | "drm" | "failed";
 
 /**  Sites the media grabber knows by name. */
-export type MediaSite = "youtube" | "tiktok" | "instagram" | "facebook" | "video";
+export type MediaSite = "youtube" | "tiktok" | "instagram" | "facebook" | "spotify" | "video";
 
 export type MiniChanged = MiniView;
 
@@ -3246,6 +3282,18 @@ export type PersonalHideView = {
 	enabled: boolean,
 };
 
+export type PrismAudioLookupInput = {
+	space_id: string | null,
+	tracks: AudioTrackView[],
+	preset: VideoPreset,
+	/**  The list they were chosen from, as [`AudioLookupView`] named it. */
+	collection: string | null,
+	collection_artist: string | null,
+	collection_type: CollectionType | null,
+};
+
+export type PrismAudioLookupResult = { kind: "started"; jobs: PrismJobView[] } | { kind: "needs_tools" } | { kind: "refused" };
+
 export type PrismBulkAction = "pause_all" | "resume_all" | "clear_finished";
 
 /**  Why a job failed, as a fixed, non-identifying code. */
@@ -3336,7 +3384,9 @@ export type PrismNotice = {
 	job_id: string | null,
 };
 
-export type PrismNoticeKind = "media_started" | "file_taken_over" | "needs_tools" | "refused" |
+export type PrismNoticeKind = "media_started" |
+/**  Sound alone: songs looked up by name, or a video's audio. */
+"audio_started" | "file_taken_over" | "needs_tools" | "refused" |
 /**  The fallback API took over a post yt-dlp could not read. */
 "fallback_started" |
 /**  yt-dlp and the fallback API both failed for the post. */
@@ -3350,6 +3400,8 @@ export type PrismNoticeKind = "media_started" | "file_taken_over" | "needs_tools
 export type PrismPickerRequested = {
 	tab_id: string,
 	media: DetectedMediaView,
+	/**  Set when the press named songs rather than a video. */
+	lookup: AudioLookupView | null,
 };
 
 export type PrismProbeInput = {

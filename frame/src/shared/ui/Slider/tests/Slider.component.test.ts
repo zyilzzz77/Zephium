@@ -91,3 +91,14 @@ test("committing the typed value returns focus to the slider", async () => {
     .element(screen.getByRole("slider", { name: "Delay" }))
     .toHaveAttribute("aria-valuenow", "300");
 });
+
+test("Enter on a slim slider, which has no field to type in, leaves it draggable", async () => {
+  const oncommit = vi.fn();
+  const screen = await render(Slider, { label: "Zoom", slim: true, value: 10, oncommit });
+  const grip = screen.getByRole("slider", { name: "Zoom" });
+  (grip.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  const { width } = grip.element().getBoundingClientRect();
+  await userEvent.click(grip, { position: { x: width - 1, y: 11 } });
+  expect(oncommit).toHaveBeenCalledWith(100);
+});

@@ -1,8 +1,8 @@
 # Upstream
 
 FortoGraphy/prism-download-manager, MIT (`LICENSE`, unchanged), commit
-`8de30b32e7afbbe1f3ff03983b1b56c7bd38fb51` (2026-12-18, "Site: 1.4.1 links,
-demo rebuilt"), workspace version 1.4.1. Upstream's own attribution file is
+`5722e9b81cfe6e6a95b52c90c0933b3165a6544e` (2026-12-20, "Prism 1.4.2"),
+workspace version 1.4.2. Upstream's own attribution file is
 kept as `THIRD_PARTY.upstream.md`.
 
 Carried from that commit, byte-for-byte except for the patches listed in

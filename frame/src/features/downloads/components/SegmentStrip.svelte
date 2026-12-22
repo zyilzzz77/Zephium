@@ -18,6 +18,9 @@
   aria-valuemin={0}
   aria-valuemax={100}
   aria-valuenow={progress === undefined ? undefined : Math.round(progress * 100)}
+  title={job.active_connections > 1
+    ? m.prism_connections({ count: String(job.active_connections) })
+    : undefined}
   data-status={job.status}
   data-indeterminate={progress === undefined && !slices.length}
 >
@@ -66,7 +69,7 @@
   .lane i {
     display: block;
     height: 100%;
-    background: linear-gradient(90deg, var(--color-lead-prism), var(--color-lead-prism-to));
+    background: var(--color-info);
     transform-origin: left center;
     transition: transform var(--motion-base) var(--ease-smooth);
   }

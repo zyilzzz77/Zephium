@@ -6,7 +6,7 @@
 //! the job's start parameters; the store never sees them.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,10 +16,11 @@ use url::Url;
 use zephium_core::ids::ProfileId;
 use zephium_store::PrismJobRecord;
 
+use crate::lookup::{file_room, AudioBatch, AudioStart, AudioTrack, MAX_LOOKUP_TRACKS};
 use crate::media::{self, MediaStart};
 use crate::policy::{media_site, safe_file_name, validate_url, MediaSite, UrlRefusal};
 use crate::proxy::ProxyResolver;
-use crate::settings::PrismSettings;
+use crate::settings::{PrismSettings, VideoPreset};
 use crate::store::PrismStorePort;
 use crate::view::{
     PrismErrorCode, PrismJobKind, PrismJobView, PrismSegmentStatus, PrismSegmentView, PrismStatus,
@@ -33,6 +34,8 @@ const TICK: Duration = Duration::from_millis(250);
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(5);
 /// Most jobs kept in memory per manager (all Spaces).
 const MAX_LIVE_JOBS: usize = 4_096;
+/// The stored kind of a song looked up by name.
+const AUDIO_KIND: &str = "audio_search";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PrismRefusal {
@@ -46,6 +49,8 @@ pub enum PrismRefusal {
     Capacity,
     #[error("the download could not be saved")]
     Store,
+    #[error("a song lookup needs songs and an audio format")]
+    Lookup,
 }
 
 /// A browser or pasted file download to hand to Prism.
@@ -71,6 +76,7 @@ impl std::fmt::Debug for FileStart {
 pub(crate) enum Start {
     File(FileStart),
     Media(MediaStart),
+    Audio(AudioStart),
 }
 
 enum Control {
@@ -121,7 +127,7 @@ fn segment_status(s: prism_engine::SegmentStatus) -> PrismSegmentStatus {
 }
 
 /// Spreads at most [`MAX_VIEW_SEGMENTS`] over a snapshot's segments.
-fn view_segments(snapshot: &ProgressSnapshot) -> Vec<PrismSegmentView> {
+pub(crate) fn view_segments(snapshot: &ProgressSnapshot) -> Vec<PrismSegmentView> {
     let all = &snapshot.segments;
     let step = all.len().div_ceil(MAX_VIEW_SEGMENTS).max(1);
     all.chunks(step)
@@ -147,7 +153,7 @@ fn view_segments(snapshot: &ProgressSnapshot) -> Vec<PrismSegmentView> {
 pub(crate) fn view_of(profile: ProfileId, record: &PrismJobRecord) -> PrismJobView {
     PrismJobView {
         id: record.id.clone(),
-        kind: if record.kind == "media" {
+        kind: if matches!(record.kind.as_str(), "media" | AUDIO_KIND) {
             PrismJobKind::Media
         } else {
             PrismJobKind::File
@@ -303,12 +309,7 @@ impl Inner {
                 true
             }
             Some(Start::Media(start)) => {
-                let token = CancellationToken::new();
-                self.update(profile, id, true, |l| {
-                    l.control = Some(Control::Media(token.clone()));
-                    l.record.state = PrismStatus::Probing.as_str().into();
-                    l.record.error_code = None;
-                });
+                let token = self.launching(profile, id);
                 let inner = self.clone();
                 let id = id.to_string();
                 tokio::spawn(async move {
@@ -316,8 +317,48 @@ impl Inner {
                 });
                 true
             }
+            Some(Start::Audio(start)) => {
+                let token = self.launching(profile, id);
+                let inner = self.clone();
+                let id = id.to_string();
+                tokio::spawn(async move {
+                    media::run_audio(inner, profile, id, start, token).await;
+                });
+                true
+            }
             None => false,
         }
+    }
+
+    /// Marks a yt-dlp job as started; the token stops it.
+    fn launching(&self, profile: ProfileId, id: &str) -> CancellationToken {
+        let token = CancellationToken::new();
+        self.update(profile, id, true, |l| {
+            l.control = Some(Control::Media(token.clone()));
+            l.record.state = PrismStatus::Probing.as_str().into();
+            l.record.error_code = None;
+        });
+        token
+    }
+
+    /// `name`, numbered when `dir` has it or an unfinished job will write it.
+    fn free_name(&self, dir: &Path, name: String) -> String {
+        let folder = dir.to_string_lossy();
+        let taken = |name: &str| {
+            dir.join(name).exists()
+                || self.jobs().values().any(|l| {
+                    l.record.dir == folder
+                        && l.record.file_name.eq_ignore_ascii_case(name)
+                        && !PrismStatus::parse(&l.record.state).is_finished()
+                })
+        };
+        if !taken(&name) {
+            return name;
+        }
+        (1..1_000)
+            .map(|n| prism_engine::filename::numbered_name(&name, n))
+            .find(|n| !taken(n))
+            .unwrap_or(name)
     }
 
     fn launch_file(
@@ -425,6 +466,14 @@ impl Inner {
         self.pump(profile);
     }
 
+    /// What is stored of a job, as it is now.
+    pub(crate) fn record_of(&self, profile: ProfileId, id: &str) -> Option<PrismJobRecord> {
+        self.jobs()
+            .get(id)
+            .filter(|l| l.profile == profile)
+            .map(|l| l.record.clone())
+    }
+
     /// Records a media job's progress (called by the media runner).
     pub(crate) fn media_progress(
         &self,
@@ -516,7 +565,10 @@ impl PrismManager {
         Self {
             inner: Arc::new(Inner {
                 engine: Engine::new(config),
-                video: VideoService::new(tools_dir, media::video_options(None)),
+                video: VideoService::new(
+                    tools_dir,
+                    media::video_options(None, &PrismSettings::default()),
+                ),
                 store,
                 proxy,
                 sink,
@@ -716,6 +768,72 @@ impl PrismManager {
         self.admit(profile, record, Start::Media(MediaStart { url, ..start }))
     }
 
+    /// Queues songs to look up by name, in order, at most
+    /// [`MAX_LOOKUP_TRACKS`]; each is a job of its own. Several songs of an
+    /// album or a playlist go to a folder of its name in `base`. Answers with
+    /// the ones queued, and refuses only when none was.
+    pub fn start_audio(
+        &self,
+        profile: ProfileId,
+        base: &Path,
+        batch: &AudioBatch,
+    ) -> Result<Vec<PrismJobView>, PrismRefusal> {
+        let preset = batch.preset;
+        if !preset.is_audio() || batch.tracks.is_empty() {
+            return Err(PrismRefusal::Lookup);
+        }
+        let dir = batch.dir(base);
+        let room = file_room(&dir);
+        // Ids of one batch rise, so the queue keeps the playlist's order.
+        let mut ids = ulid::Generator::new();
+        let created_at = now_secs();
+        let mut queued = Vec::new();
+        for track in batch.tracks.iter().take(MAX_LOOKUP_TRACKS) {
+            let Some(url) = track.search_url() else {
+                continue;
+            };
+            let file_name = self.inner.free_name(&dir, track.file_name(preset, room));
+            let record = PrismJobRecord {
+                id: ids
+                    .generate()
+                    .unwrap_or_else(|_| ulid::Ulid::new())
+                    .to_string(),
+                kind: AUDIO_KIND.into(),
+                url: url.to_string(),
+                file_name: file_name.clone(),
+                dir: dir.to_string_lossy().into_owned(),
+                state: PrismStatus::Queued.as_str().into(),
+                bytes_done: 0,
+                total_bytes: None,
+                // Where the song was named; `url` says where its audio is
+                // looked for.
+                media_site: Some(MediaSite::Spotify.as_str().into()),
+                thumbnail_url: None,
+                page_title: Some(track.label()),
+                format_preset: Some(preset.as_str().into()),
+                error_code: None,
+                checkpoint: None,
+                created_at,
+                updated_at: 0,
+            };
+            let start = AudioStart {
+                track: track.clone(),
+                dir: dir.clone(),
+                preset,
+                file_name,
+            };
+            match self.admit(profile, record, Start::Audio(start)) {
+                Ok(job) => queued.push(job),
+                Err(refusal) if queued.is_empty() => return Err(refusal),
+                Err(_) => break,
+            }
+        }
+        if queued.is_empty() {
+            return Err(PrismRefusal::Lookup);
+        }
+        Ok(queued)
+    }
+
     pub fn pause(&self, profile: ProfileId, id: &str) -> Result<(), PrismRefusal> {
         self.inner.ensure_loaded(profile);
         let mut jobs = self.inner.jobs();
@@ -904,12 +1022,19 @@ impl PrismManager {
 fn restart_of(record: &PrismJobRecord) -> Option<Start> {
     let url = validate_url(&record.url).ok()?;
     let dir = PathBuf::from(&record.dir);
-    if record.kind == "media" {
-        let preset = record
-            .format_preset
-            .as_deref()
-            .and_then(|p| serde_json::from_value(serde_json::Value::String(p.into())).ok())
-            .unwrap_or_default();
+    let preset: VideoPreset = record
+        .format_preset
+        .as_deref()
+        .and_then(VideoPreset::parse)
+        .unwrap_or_default();
+    if record.kind == AUDIO_KIND {
+        Some(Start::Audio(AudioStart {
+            track: AudioTrack::from_label(record.page_title.as_deref()?)?,
+            dir,
+            preset,
+            file_name: safe_file_name(&record.file_name),
+        }))
+    } else if record.kind == "media" {
         Some(Start::Media(MediaStart {
             url,
             dir,
@@ -929,5 +1054,192 @@ fn restart_of(record: &PrismJobRecord) -> Option<Start> {
             referer: None,
             user_agent: None,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lookup::{lookup_tracks, AudioCollection, CollectionType};
+    use crate::proxy::PrismProxy;
+    use crate::store::MemoryStore;
+
+    fn manager(tools: &Path, max_concurrent: u32) -> (PrismManager, Arc<MemoryStore>, ProfileId) {
+        let store = Arc::new(MemoryStore::default());
+        let manager = PrismManager::new(
+            tools.to_path_buf(),
+            store.clone(),
+            Arc::new(|_| PrismProxy::system()),
+            Arc::new(|_| {}),
+        );
+        let profile = ProfileId::generate();
+        assert!(manager.save_settings(
+            profile,
+            PrismSettings {
+                max_concurrent,
+                ..PrismSettings::default()
+            }
+        ));
+        (manager, store, profile)
+    }
+
+    fn songs(count: usize) -> Vec<AudioTrack> {
+        let titles: Vec<String> = (0..count).map(|i| format!("Song {i:03}")).collect();
+        titles
+            .iter()
+            .filter_map(|t| AudioTrack::new("Artist", t))
+            .collect()
+    }
+
+    fn batch(preset: VideoPreset, tracks: &[AudioTrack]) -> AudioBatch {
+        AudioBatch {
+            preset,
+            tracks: tracks.to_vec(),
+            collection: None,
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn songs_named_on_spotify_say_so_and_are_never_a_video() {
+        let root = tempfile::tempdir().unwrap();
+        let (manager, store, profile) = manager(root.path(), 1);
+        let jobs = manager
+            .start_audio(profile, root.path(), &batch(VideoPreset::M4a, &songs(1)))
+            .unwrap();
+        assert_eq!(jobs[0].media_site, Some(MediaSite::Spotify));
+        assert!(jobs[0].is_audio());
+        // The audio itself is looked for on YouTube.
+        assert!(jobs[0].url.starts_with("https://www.youtube.com/results?"));
+        assert_eq!(
+            store.list(profile)[0].media_site.as_deref(),
+            Some("spotify")
+        );
+        assert_eq!(
+            manager.list(profile)[0].media_site,
+            Some(MediaSite::Spotify)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_albums_songs_are_kept_together_through_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("AC-DC - Back in Black");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("Artist - Song 000.mp3"), b"mine").unwrap();
+        let (manager, store, profile) = manager(root.path(), 1);
+        let album = AudioBatch {
+            collection: Some(AudioCollection {
+                name: "Back in Black".into(),
+                artist: Some("AC/DC".into()),
+                kind: CollectionType::Album,
+            }),
+            ..batch(VideoPreset::Mp3_320k, &songs(3))
+        };
+        let jobs = manager.start_audio(profile, root.path(), &album).unwrap();
+        // Numbered against what the folder already has, not against the base.
+        assert_eq!(jobs[0].file_name, "Artist - Song 000 (1).mp3");
+        assert_eq!(jobs[1].file_name, "Artist - Song 001.mp3");
+        for record in store.list(profile) {
+            assert_eq!(Path::new(&record.dir), folder);
+            let Some(Start::Audio(start)) = restart_of(&record) else {
+                panic!("a song restarts as a song");
+            };
+            assert_eq!(start.dir, folder);
+        }
+        let one = AudioBatch {
+            tracks: songs(1),
+            ..album
+        };
+        let jobs = manager.start_audio(profile, root.path(), &one).unwrap();
+        assert_eq!(Path::new(&jobs[0].dir), root.path());
+    }
+
+    // The runtime never gets to poll the spawned jobs, so what was launched
+    // stays running and the rest stays queued.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_playlist_queues_in_order_within_the_concurrency_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let (manager, store, profile) = manager(root.path(), 2);
+        let jobs = manager
+            .start_audio(
+                profile,
+                root.path(),
+                &batch(VideoPreset::Mp3_320k, &songs(5)),
+            )
+            .unwrap();
+        assert_eq!(jobs.len(), 5);
+        let records = store.list(profile);
+        let titles: Vec<_> = records
+            .iter()
+            .filter_map(|r| r.page_title.clone())
+            .collect();
+        assert_eq!(titles[0], "Artist - Song 000");
+        assert_eq!(titles[4], "Artist - Song 004");
+        assert!(records.windows(2).all(|w| w[0].id < w[1].id));
+        let states: Vec<_> = records.iter().map(|r| r.state.as_str()).collect();
+        assert_eq!(states, ["probing", "probing", "queued", "queued", "queued"]);
+        for record in &records {
+            assert_eq!(record.dir, root.path().to_string_lossy());
+            assert!(!record.url.contains("spotify"));
+        }
+        // Another Space sees none of it.
+        assert!(manager.list(ProfileId::generate()).is_empty());
+        // A queued song pauses and resumes like any other job.
+        manager.pause(profile, &records[4].id).unwrap();
+        assert_eq!(store.list(profile)[4].state, "paused");
+        manager.resume(profile, &records[4].id).unwrap();
+        assert_eq!(store.list(profile)[4].state, "queued");
+        manager.cancel(profile, &records[4].id).unwrap();
+        assert_eq!(store.list(profile)[4].state, "cancelled");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_batch_is_capped_and_needs_songs_and_an_audio_format() {
+        let root = tempfile::tempdir().unwrap();
+        let (manager, _, profile) = manager(root.path(), 1);
+        let start = |preset, tracks: &[AudioTrack]| {
+            manager
+                .start_audio(profile, root.path(), &batch(preset, tracks))
+                .map(|jobs| jobs.len())
+        };
+        assert_eq!(start(VideoPreset::M4a, &songs(80)), Ok(MAX_LOOKUP_TRACKS));
+        assert_eq!(start(VideoPreset::M4a, &[]), Err(PrismRefusal::Lookup));
+        assert_eq!(
+            start(VideoPreset::BestMp4_1080p, &songs(1)),
+            Err(PrismRefusal::Lookup)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn songs_never_overwrite_a_file_or_each_other() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("A - B.mp3"), b"mine").unwrap();
+        let (manager, _, profile) = manager(root.path(), 1);
+        let track = lookup_tracks([("A", "B")]);
+        let name = || {
+            manager
+                .start_audio(profile, root.path(), &batch(VideoPreset::Mp3_320k, &track))
+                .unwrap()[0]
+                .file_name
+                .clone()
+        };
+        assert_eq!(name(), "A - B (1).mp3");
+        assert_eq!(name(), "A - B (2).mp3");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stored_song_restarts_as_the_same_search() {
+        let root = tempfile::tempdir().unwrap();
+        let (manager, store, profile) = manager(root.path(), 1);
+        let track = lookup_tracks([("The 1975", "About You")]);
+        manager
+            .start_audio(profile, root.path(), &batch(VideoPreset::M4a, &track))
+            .unwrap();
+        let Some(Start::Audio(start)) = restart_of(&store.list(profile)[0]) else {
+            panic!("a song restarts as a song");
+        };
+        assert_eq!(start.track, track[0]);
+        assert_eq!(start.preset, VideoPreset::M4a);
+        assert_eq!(start.file_name, "The 1975 - About You.m4a");
     }
 }

@@ -22,9 +22,9 @@ use zephium_core::ids::{ItemId, ProfileId, SpaceId};
 use zephium_core::ports::store::Store as _;
 use zephium_engine::{MediaGrabObserved, MediaIntentKind, WebviewEngine};
 use zephium_prism::{
-    FileStart, MediaProbeView, MediaRefusal, MediaSite, MediaStart, PrismJobView, PrismManager,
-    PrismProxy, PrismProxyMode, PrismSettings, PrismStatus, PrismStorePort, ToolInstallProgress,
-    ToolsView, VideoPreset,
+    AudioBatch, AudioCollection, CollectionType, FileStart, MediaProbeView, MediaRefusal,
+    MediaSite, MediaStart, PrismJobView, PrismManager, PrismProxy, PrismProxyMode, PrismSettings,
+    PrismStatus, PrismStorePort, ToolInstallProgress, ToolsView, VideoPreset,
 };
 
 use crate::{authorize, emit_to_privileged, shutdown_started, CallerPolicy, APP_STORE, MAIN_LABEL};
@@ -56,9 +56,26 @@ fn settings_cache() -> &'static Mutex<HashMap<ProfileId, PrismSettings>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn pending_quick() -> &'static Mutex<Vec<(ProfileId, MediaStart)>> {
-    static PENDING: OnceLock<Mutex<Vec<(ProfileId, MediaStart)>>> = OnceLock::new();
+/// What a Space asked for before the media tools were installed.
+enum Pending {
+    Media(Box<MediaStart>),
+    Audio(AudioBatch),
+}
+
+fn pending_quick() -> &'static Mutex<Vec<(ProfileId, Pending)>> {
+    static PENDING: OnceLock<Mutex<Vec<(ProfileId, Pending)>>> = OnceLock::new();
     PENDING.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn hold_for_tools(profile: ProfileId, start: Pending) {
+    let mut pending = pending_quick().lock().unwrap_or_else(|p| p.into_inner());
+    if pending.len() < MAX_PENDING_QUICK {
+        pending.push((profile, start));
+    }
+}
+
+fn take_pending() -> Vec<(ProfileId, Pending)> {
+    std::mem::take(&mut *pending_quick().lock().unwrap_or_else(|p| p.into_inner()))
 }
 
 fn last_emitted() -> &'static Mutex<HashMap<String, (Instant, PrismStatus)>> {
@@ -142,16 +159,43 @@ pub(crate) struct PrismMediaDetected {
     pub media: Vec<DetectedMediaView>,
 }
 
+/// A song by name, cleaned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub(crate) struct AudioTrackView {
+    pub artist: String,
+    pub title: String,
+}
+
+/// Songs a page named, to look up by name; nothing is taken from the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub(crate) struct AudioLookupView {
+    /// The playlist's or album's name; none for a single song.
+    pub collection: Option<String>,
+    /// The album's artist.
+    pub collection_artist: Option<String>,
+    pub collection_type: Option<CollectionType>,
+    /// The folder several of them are saved in, inside the Space's own.
+    pub folder: Option<String>,
+    pub tracks: Vec<AudioTrackView>,
+    /// How many songs the list has; more than `tracks` when the page had
+    /// not loaded them all or the list is over the cap.
+    pub total: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
 pub(crate) struct PrismPickerRequested {
     pub tab_id: String,
     pub media: DetectedMediaView,
+    /// Set when the press named songs rather than a video.
+    pub lookup: Option<AudioLookupView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PrismNoticeKind {
     MediaStarted,
+    /// Sound alone: songs looked up by name, or a video's audio.
+    AudioStarted,
     FileTakenOver,
     NeedsTools,
     Refused,
@@ -175,6 +219,20 @@ pub(crate) struct PrismNotice {
 fn emit_notice(notice: PrismNotice) {
     if let Some(app) = APP.get() {
         emit_to_privileged(app, MAIN_LABEL, EVENT_NOTICE, &notice);
+    }
+}
+
+/// Says that `job` began; sound alone is never called a video.
+fn started_notice(job: &PrismJobView, title: Option<String>) -> PrismNotice {
+    PrismNotice {
+        kind: if job.is_audio() {
+            PrismNoticeKind::AudioStarted
+        } else {
+            PrismNoticeKind::MediaStarted
+        },
+        site: job.media_site,
+        title,
+        job_id: Some(job.id.clone()),
     }
 }
 
@@ -300,7 +358,7 @@ fn destination(profile: ProfileId) -> Option<PathBuf> {
 fn destination_for(
     preferences: &DownloadPreferences,
     system: impl FnOnce() -> Option<PathBuf>,
-    is_picked: impl FnOnce(&std::path::Path, &str) -> bool,
+    is_picked: impl Fn(&std::path::Path, &str) -> bool,
 ) -> Option<PathBuf> {
     let Some(directory) = preferences.directory.as_deref() else {
         return system();
@@ -310,7 +368,16 @@ fn destination_for(
         note("destination unavailable: picked folder");
         return None;
     }
-    Some(plain_path(directory))
+    // Without its prefix a path is read by Win32's rules, which drop a
+    // trailing dot or space and reserve device names: it is used only
+    // when it still leads to the very folder that was picked.
+    let plain = plain_path(directory);
+    let picked = std::path::Path::new(directory);
+    Some(if plain == picked || is_picked(&plain, identity) {
+        plain
+    } else {
+        picked.to_path_buf()
+    })
 }
 
 /// The picker keeps `\\?\C:\…`, which yt-dlp and ffmpeg do not all accept. Only
@@ -619,6 +686,56 @@ async fn tab_user_agent(
     zephium_prism::clean_user_agent(&agent)
 }
 
+/// The list songs came from; one of no known kind is named like a playlist.
+fn collection_of(
+    name: Option<String>,
+    artist: Option<String>,
+    kind: Option<CollectionType>,
+) -> Option<AudioCollection> {
+    Some(AudioCollection {
+        name: name?,
+        artist,
+        kind: kind.unwrap_or(CollectionType::Playlist),
+    })
+}
+
+/// The songs a press named, cleaned; `None` when none is left.
+fn lookup_view(named: &zephium_engine::GrabbedTracks) -> Option<AudioLookupView> {
+    let tracks = zephium_prism::lookup_tracks(
+        named
+            .tracks
+            .iter()
+            .map(|t| (t.artist.as_str(), t.title.as_str())),
+    );
+    if tracks.is_empty() {
+        return None;
+    }
+    let kind = named.collection_type.map(|kind| match kind {
+        zephium_engine::GrabbedCollection::Album => CollectionType::Album,
+        zephium_engine::GrabbedCollection::Playlist => CollectionType::Playlist,
+    });
+    let folder = collection_of(
+        named.collection.clone(),
+        named.collection_artist.clone(),
+        kind,
+    )
+    .and_then(|collection| collection.folder_name());
+    Some(AudioLookupView {
+        collection: named.collection.clone(),
+        collection_artist: named.collection_artist.clone(),
+        collection_type: kind,
+        folder,
+        total: named.total.max(tracks.len() as u32),
+        tracks: tracks
+            .iter()
+            .map(|t| AudioTrackView {
+                artist: t.artist().into(),
+                title: t.title().into(),
+            })
+            .collect(),
+    })
+}
+
 fn detected(media: &zephium_engine::GrabbedMedia) -> Option<DetectedMediaView> {
     let url = zephium_prism::validate_url(&media.url).ok()?;
     Some(DetectedMediaView {
@@ -652,6 +769,23 @@ async fn media_observed(observed: MediaGrabObserved) {
         let Some(media) = detected(&intent.media) else {
             continue;
         };
+        // Songs are only ever offered: whatever the press, the person picks
+        // them and confirms in the chrome.
+        if let Some(named) = &intent.tracks {
+            if let Some(lookup) = lookup_view(named) {
+                emit_to_privileged(
+                    app,
+                    MAIN_LABEL,
+                    EVENT_PICKER,
+                    &PrismPickerRequested {
+                        tab_id: tab_id.clone(),
+                        media,
+                        lookup: Some(lookup),
+                    },
+                );
+            }
+            continue;
+        }
         // A post of several items (an Instagram post, a TikTok photo post):
         // either button saves all of it, as there are no qualities to choose.
         let photo_post = media.site == MediaSite::Tiktok && !intent.media.images.is_empty();
@@ -686,6 +820,7 @@ async fn media_observed(observed: MediaGrabObserved) {
                 &PrismPickerRequested {
                     tab_id: tab_id.clone(),
                     media,
+                    lookup: None,
                 },
             ),
             MediaIntentAction::QuickDownload => {
@@ -787,7 +922,9 @@ async fn space_cookies(
     url: &str,
     wanted: bool,
 ) -> Option<String> {
-    if !wanted {
+    let site = zephium_prism::validate_url(url).map(|u| zephium_prism::media_site(&u));
+    // Spotify's sign-in never leaves the browser, whatever was asked.
+    if !wanted || !matches!(site, Ok(site) if site != MediaSite::Spotify) {
         return None;
     }
     let engine = ENGINE.get()?.upgrade()?;
@@ -842,12 +979,7 @@ async fn quick_download(
         subtitles: settings.subtitles,
     };
     if !manager.tools_status().await.ready {
-        {
-            let mut pending = pending_quick().lock().unwrap_or_else(|p| p.into_inner());
-            if pending.len() < MAX_PENDING_QUICK {
-                pending.push((profile, start));
-            }
-        }
+        hold_for_tools(profile, Pending::Media(Box::new(start)));
         emit_notice(PrismNotice {
             kind: PrismNoticeKind::NeedsTools,
             site: Some(media.site),
@@ -858,12 +990,7 @@ async fn quick_download(
     }
     match manager.start_media(profile, start) {
         Ok(job) => {
-            emit_notice(PrismNotice {
-                kind: PrismNoticeKind::MediaStarted,
-                site: job.media_site,
-                title: job.page_title.clone(),
-                job_id: Some(job.id.clone()),
-            });
+            emit_notice(started_notice(&job, job.page_title.clone()));
             PrismStartResult::Started { job: Box::new(job) }
         }
         Err(_) => PrismStartResult::Refused,
@@ -1047,6 +1174,50 @@ pub(crate) async fn prism_download_action(
     .unwrap_or(false)
 }
 
+/// A downloads folder as the file manager is given it, while it exists. The
+/// ending separator keeps it a folder: without one, Windows may start a
+/// program of the same name beside it instead.
+fn openable_folder(dir: &std::path::Path) -> Option<PathBuf> {
+    dir.is_dir().then(|| dir.join(""))
+}
+
+/// Opens the folder the Space's downloads are saved in. The frame names only
+/// the Space, never a path.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn prism_open_folder(caller: WebviewWindow, space_id: Option<String>) -> bool {
+    if !allowed(&caller, "prism_open_folder") {
+        return false;
+    }
+    let Some(info) = space_of(&caller, space_id).await else {
+        return false;
+    };
+    let profile = info.storage_profile;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(folder) = destination(profile).and_then(|dir| openable_folder(&dir)) else {
+            return false;
+        };
+        #[cfg(target_os = "windows")]
+        {
+            crate::media::windows_shell_path(&folder, false)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("/usr/bin/open")
+                .arg(&folder)
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let _ = folder;
+            false
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PrismBulkAction {
@@ -1160,17 +1331,10 @@ pub(crate) fn prism_tools_install_or_update(caller: WebviewWindow) -> bool {
         let ready = status.ready;
         emit_tools(Some(status), None, failed);
         if ready {
-            let queued: Vec<(ProfileId, MediaStart)> =
-                std::mem::take(&mut *pending_quick().lock().unwrap_or_else(|p| p.into_inner()));
-            for (profile, start) in queued {
-                if let Ok(job) = manager.start_media(profile, start) {
-                    emit_notice(PrismNotice {
-                        kind: PrismNoticeKind::MediaStarted,
-                        site: job.media_site,
-                        title: job.page_title.clone(),
-                        job_id: Some(job.id),
-                    });
-                }
+            for (profile, start) in take_pending() {
+                // The folder may have changed while the tools were fetched.
+                let dir = destination_of(profile).await;
+                emit_notice(start_pending(manager, profile, dir, start).await);
             }
         }
     });
@@ -1408,15 +1572,128 @@ pub(crate) async fn prism_media_download(
         subtitles: input.subtitles,
     };
     if !manager.tools_status().await.ready {
-        let mut pending = pending_quick().lock().unwrap_or_else(|p| p.into_inner());
-        if pending.len() < MAX_PENDING_QUICK {
-            pending.push((profile, start));
-        }
+        hold_for_tools(profile, Pending::Media(Box::new(start)));
         return PrismStartResult::NeedsTools;
     }
     match tauri::async_runtime::spawn_blocking(move || manager.start_media(profile, start)).await {
         Ok(Ok(job)) => PrismStartResult::Started { job: Box::new(job) },
         _ => PrismStartResult::Refused,
+    }
+}
+
+async fn start_audio(
+    manager: &'static PrismManager,
+    profile: ProfileId,
+    dir: PathBuf,
+    batch: AudioBatch,
+) -> Option<Vec<PrismJobView>> {
+    tauri::async_runtime::spawn_blocking(move || manager.start_audio(profile, &dir, &batch).ok())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Starts what waited for the media tools, in the Space's folder as it is
+/// now, and answers with what to say about it.
+async fn start_pending(
+    manager: &'static PrismManager,
+    profile: ProfileId,
+    dir: Option<PathBuf>,
+    start: Pending,
+) -> PrismNotice {
+    let started = match (dir, start) {
+        (Some(dir), Pending::Media(start)) => manager
+            .start_media(profile, MediaStart { dir, ..*start })
+            .ok()
+            .map(|job| (None, job)),
+        (Some(dir), Pending::Audio(batch)) => {
+            let list = batch
+                .collection
+                .as_ref()
+                .filter(|_| batch.tracks.len() > 1)
+                .and_then(AudioCollection::folder_name);
+            start_audio(manager, profile, dir, batch)
+                .await
+                .and_then(|jobs| jobs.into_iter().next())
+                .map(|job| (list, job))
+        }
+        (None, _) => None,
+    };
+    match started {
+        Some((list, job)) => started_notice(&job, list.or_else(|| job.page_title.clone())),
+        None => PrismNotice {
+            kind: PrismNoticeKind::Refused,
+            site: None,
+            title: None,
+            job_id: None,
+        },
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
+pub(crate) struct PrismAudioLookupInput {
+    pub space_id: Option<String>,
+    pub tracks: Vec<AudioTrackView>,
+    pub preset: VideoPreset,
+    /// The list they were chosen from, as [`AudioLookupView`] named it.
+    pub collection: Option<String>,
+    pub collection_artist: Option<String>,
+    pub collection_type: Option<CollectionType>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PrismAudioLookupResult {
+    Started { jobs: Vec<PrismJobView> },
+    NeedsTools,
+    Refused,
+}
+
+/// Looks up the chosen songs by name and queues their audio, one job each;
+/// several songs of an album or a playlist share a folder of its name.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn prism_audio_lookup(
+    caller: WebviewWindow,
+    input: PrismAudioLookupInput,
+) -> PrismAudioLookupResult {
+    if !allowed(&caller, "prism_audio_lookup") || !input.preset.is_audio() {
+        return PrismAudioLookupResult::Refused;
+    }
+    let (Some(info), Some(manager)) = (space_of(&caller, input.space_id).await, manager()) else {
+        return PrismAudioLookupResult::Refused;
+    };
+    let profile = info.storage_profile;
+    // Cleaned again: the frame hands back text that came from a page.
+    let tracks = zephium_prism::lookup_tracks(
+        input
+            .tracks
+            .iter()
+            .take(zephium_prism::MAX_LOOKUP_TRACKS)
+            .map(|t| (t.artist.as_str(), t.title.as_str())),
+    );
+    if tracks.is_empty() {
+        return PrismAudioLookupResult::Refused;
+    }
+    let batch = AudioBatch {
+        preset: input.preset,
+        tracks,
+        collection: collection_of(
+            input.collection,
+            input.collection_artist,
+            input.collection_type,
+        ),
+    };
+    if !manager.tools_status().await.ready {
+        hold_for_tools(profile, Pending::Audio(batch));
+        return PrismAudioLookupResult::NeedsTools;
+    }
+    let Some(dir) = destination_of(profile).await else {
+        return PrismAudioLookupResult::Refused;
+    };
+    match start_audio(manager, profile, dir, batch).await {
+        Some(jobs) => PrismAudioLookupResult::Started { jobs },
+        None => PrismAudioLookupResult::Refused,
     }
 }
 
@@ -1495,6 +1772,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_folder_that_exists_is_opened_and_always_as_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Downloads");
+        assert_eq!(openable_folder(&folder), None);
+        std::fs::create_dir(&folder).unwrap();
+        // A program of the same name beside it is never what opens.
+        std::fs::write(dir.path().join("Downloads.exe"), b"MZ").unwrap();
+        let opened = openable_folder(&folder).unwrap();
+        assert!(opened
+            .to_string_lossy()
+            .ends_with(std::path::MAIN_SEPARATOR));
+        assert_eq!(openable_folder(&dir.path().join("Downloads.exe")), None);
+    }
+
+    #[test]
     fn post_images_are_saved_only_from_the_sites_own_cdn() {
         let ig = MediaSite::Instagram;
         assert!(photo_url(
@@ -1568,6 +1860,104 @@ mod tests {
     }
 
     #[test]
+    fn a_page_offers_only_cleaned_songs() {
+        let track = |artist: &str, title: &str| zephium_engine::GrabbedTrack {
+            artist: artist.into(),
+            title: title.into(),
+        };
+        let mut named = zephium_engine::GrabbedTracks {
+            collection: Some("Mix/Tape".into()),
+            collection_artist: Some("AC/DC".into()),
+            collection_type: Some(zephium_engine::GrabbedCollection::Album),
+            tracks: vec![
+                track("--exec", "calc"),
+                track("A", "B"),
+                track("a", "b"),
+                track("-", "x"),
+            ],
+            total: 214,
+        };
+        let view = lookup_view(&named).unwrap();
+        assert_eq!(view.total, 214);
+        assert_eq!(view.tracks.len(), 2);
+        assert_eq!(view.tracks[0].artist, "exec");
+        assert_eq!(view.collection.as_deref(), Some("Mix/Tape"));
+        assert_eq!(view.collection_artist.as_deref(), Some("AC/DC"));
+        assert_eq!(view.collection_type, Some(CollectionType::Album));
+        assert_eq!(view.folder.as_deref(), Some("AC-DC - Mix-Tape"));
+        named.tracks = vec![track("-", "-")];
+        assert_eq!(lookup_view(&named), None);
+    }
+
+    #[tokio::test]
+    async fn songs_held_for_the_tools_keep_their_folder_and_are_called_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let manager: &'static PrismManager = Box::leak(Box::new(PrismManager::new(
+            root.path().join("tools"),
+            Arc::new(zephium_prism::MemoryStore::default()),
+            Arc::new(|_| PrismProxy::system()),
+            Arc::new(|_| {}),
+        )));
+        let profile = ProfileId::generate();
+        let songs = |count: usize| AudioBatch {
+            preset: VideoPreset::Mp3_320k,
+            tracks: zephium_prism::lookup_tracks([("A", "1"), ("A", "2")].into_iter().take(count)),
+            collection: collection_of(
+                Some("Road trip".into()),
+                Some("Curator".into()),
+                Some(CollectionType::Playlist),
+            ),
+        };
+        let held = |batch: AudioBatch| {
+            hold_for_tools(profile, Pending::Audio(batch));
+            let mut mine: Vec<Pending> = take_pending()
+                .into_iter()
+                .filter_map(|(owner, start)| (owner == profile).then_some(start))
+                .collect();
+            assert_eq!(mine.len(), 1);
+            mine.remove(0)
+        };
+        let base = Some(root.path().to_path_buf());
+        let notice = start_pending(manager, profile, base.clone(), held(songs(2))).await;
+        assert_eq!(notice.kind, PrismNoticeKind::AudioStarted);
+        assert_eq!(notice.site, Some(MediaSite::Spotify));
+        assert_eq!(notice.title.as_deref(), Some("Road trip"));
+        let dirs: Vec<PathBuf> = manager
+            .list(profile)
+            .iter()
+            .map(|job| PathBuf::from(&job.dir))
+            .collect();
+        assert_eq!(dirs, vec![root.path().join("Road trip"); 2]);
+
+        let notice = start_pending(manager, profile, base, held(songs(1))).await;
+        assert_eq!(notice.kind, PrismNoticeKind::AudioStarted);
+        assert_eq!(notice.title.as_deref(), Some("A - 1"));
+        let single = manager
+            .list(profile)
+            .into_iter()
+            .find(|job| Some(&job.id) == notice.job_id.as_ref())
+            .unwrap();
+        assert_eq!(PathBuf::from(single.dir), root.path());
+
+        // No folder to save in: nothing starts, and it says so.
+        let notice = start_pending(manager, profile, None, held(songs(2))).await;
+        assert_eq!(notice.kind, PrismNoticeKind::Refused);
+    }
+
+    #[tokio::test]
+    async fn spotify_cookies_are_never_read() {
+        // No engine here either way: what matters is that the site is
+        // refused before one is looked for.
+        let source = include_str!("prism_downloads.rs");
+        let body = source.split("async fn space_cookies(").nth(1).unwrap();
+        let refusal = body.find("site != MediaSite::Spotify").unwrap();
+        assert!(refusal < body.find("ENGINE.get()").unwrap());
+        let url = "https://open.spotify.com/track/1";
+        let got = space_cookies(ProfileId::generate(), Some(ItemId::generate()), url, true).await;
+        assert_eq!(got, None);
+    }
+
+    #[test]
     fn quick_intents_are_throttled_per_tab() {
         let (a, b) = (ItemId::generate(), ItemId::generate());
         let now = Instant::now();
@@ -1608,10 +1998,27 @@ mod tests {
                 &picked,
                 || panic!("the picked folder wins"),
                 |path, identity| {
-                    path == std::path::Path::new(r"\\?\D:\Files") && identity == "volume:file"
+                    [r"\\?\D:\Files", r"D:\Files"]
+                        .map(std::path::Path::new)
+                        .contains(&path)
+                        && identity == "volume:file"
                 }
             ),
             Some(PathBuf::from(r"D:\Files"))
+        );
+        // `Files.` is another folder than Win32's reading of it: the exact
+        // path is kept when the short one leads elsewhere.
+        let dotted = DownloadPreferences {
+            directory: Some(r"\\?\D:\Files.".into()),
+            ..picked.clone()
+        };
+        assert_eq!(
+            destination_for(
+                &dotted,
+                || panic!("the picked folder wins"),
+                |path, _| path == std::path::Path::new(r"\\?\D:\Files.")
+            ),
+            Some(PathBuf::from(r"\\?\D:\Files."))
         );
 
         // A folder that is gone or was swapped is refused, never replaced by

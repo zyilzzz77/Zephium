@@ -20,11 +20,14 @@ use prism_video::{
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zephium_core::ids::ProfileId;
+use zephium_store::PrismJobRecord;
 
-use crate::manager::{Inner, PrismManager};
+use crate::direct::{DirectStream, Fetched};
+use crate::lookup::{audio_job, found_video, search_job, stem, AudioStart};
+use crate::manager::{view_segments, Inner, PrismManager};
 use crate::policy::{media_site, tiktok_photo_post, validate_url, MediaSite};
-use crate::settings::VideoPreset;
-use crate::view::{PrismErrorCode, PrismStatus};
+use crate::settings::{PrismSettings, VideoPreset};
+use crate::view::{PrismErrorCode, PrismJobView, PrismStatus};
 
 /// A media download to queue.
 #[derive(Clone)]
@@ -189,7 +192,13 @@ pub fn slide_file_name(title: &str, index: usize, ext: &str) -> String {
     crate::policy::safe_file_name(&format!("{title}_{:02}.{ext}", index + 1))
 }
 
-pub(crate) fn video_options(proxy: Option<String>) -> VideoOptions {
+pub(crate) fn video_options(proxy: Option<String>, settings: &PrismSettings) -> VideoOptions {
+    // yt-dlp holds each of its connections to the limit, not all of them
+    // together: a Space with a limit gets one, or it would be passed over.
+    let (connections, limit) = match settings.speed_limit_kib {
+        0 => (settings.media_connections(), Vec::new()),
+        kib => (1, vec!["--limit-rate".to_string(), format!("{kib}K")]),
+    };
     VideoOptions {
         // Zephium manages its own copies in the tools folder: a yt-dlp found
         // on PATH (a pip or package install) is replaced, since a stale one
@@ -201,7 +210,8 @@ pub(crate) fn video_options(proxy: Option<String>) -> VideoOptions {
         probe_timeout_secs: PROBE_TIMEOUT_SECS,
         cookies_from_browser: None,
         proxy,
-        extra_ytdlp_args: Vec::new(),
+        concurrent_fragments: connections,
+        extra_ytdlp_args: limit,
         ..VideoOptions::default()
     }
 }
@@ -393,6 +403,19 @@ pub(crate) fn leftovers(dir: &Path, id: &str, since: SystemTime, failed: bool) -
         return Vec::new();
     }
     let tag = format!("[{id}]");
+    leftovers_after(dir, since, failed, |name| {
+        name.find(&tag).map(|i| &name[i + tag.len()..])
+    })
+}
+
+/// [`leftovers`] of the plain files `after` recognizes: it answers with what
+/// follows the job's own name in a file's name.
+fn leftovers_after(
+    dir: &Path,
+    since: SystemTime,
+    failed: bool,
+    after: impl Fn(&str) -> Option<&str>,
+) -> Vec<PathBuf> {
     let since = since - Duration::from_secs(2);
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -410,7 +433,7 @@ pub(crate) fn leftovers(dir: &Path, id: &str, since: SystemTime, failed: bool) -
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 return false;
             };
-            let Some(after) = name.find(&tag).map(|i| &name[i + tag.len()..]) else {
+            let Some(after) = after(name) else {
                 return false;
             };
             let lower = after.to_ascii_lowercase();
@@ -452,20 +475,22 @@ fn stage_status(stage: Stage, audio_only: bool, second_file: bool) -> PrismStatu
 }
 
 impl Inner {
-    /// The yt-dlp service of a Space, set to its current proxy.
+    /// The yt-dlp service of a Space, set to its current proxy, connections
+    /// and speed limit.
     fn video_for(&self, profile: ProfileId) -> VideoService {
         static SERVICES: Mutex<Option<HashMap<ProfileId, VideoService>>> = Mutex::new(None);
         let proxy = (self.proxy)(profile).ytdlp_value();
+        let options = video_options(proxy, &self.settings(profile));
         let service = {
             let mut all = SERVICES.lock().unwrap_or_else(|p| p.into_inner());
             all.get_or_insert_with(HashMap::new)
                 .entry(profile)
                 .or_insert_with(|| {
-                    VideoService::new(self.video.tools_dir().to_path_buf(), video_options(None))
+                    VideoService::new(self.video.tools_dir().to_path_buf(), options.clone())
                 })
                 .clone()
         };
-        service.set_options(video_options(proxy));
+        service.set_options(options);
         service
     }
 }
@@ -587,7 +612,6 @@ pub(crate) async fn run(
         inner.media_finished(profile, &id, Err(Some((PrismErrorCode::Unsupported, None))));
         return;
     };
-    let audio_only = choice.kind == ChoiceKind::Audio;
     let title: String = info.title.chars().take(300).collect();
     let thumbnail = row_thumbnail(&info);
     inner.media_progress(profile, &id, true, |record, view| {
@@ -601,22 +625,14 @@ pub(crate) async fn run(
         view.total_bytes = choice.est_size.map(|s| s as f64);
     });
     let started = SystemTime::now();
-    let site = media_site(&start.url);
-    let mut attempts = 0;
-    let result = loop {
-        attempts += 1;
-        let job = service.plan_ytdlp_forced(&info, &choice, &output_for(&choice, &start), &ctx);
-        let result = run_job(&inner, profile, &id, &service, &job, audio_only, &token).await;
-        match &result {
-            Err(error) if !token.is_cancelled() && attempts < 3 => {
-                match retry_context(site, &ctx, &error.to_string()) {
-                    Some(next) => ctx = next,
-                    None => break result,
-                }
-            }
-            _ => break result,
-        }
+    let job = Job {
+        inner: &inner,
+        profile,
+        id: &id,
+        service: &service,
+        token: &token,
     };
+    let result = save_video(&job, &info, &choice, &start, &mut ctx).await;
     let message = match &result {
         Err(error) if !token.is_cancelled() => Some(error.to_string()),
         _ => None,
@@ -637,6 +653,243 @@ pub(crate) async fn run(
     if let Some(message) = message {
         ask_fallback(&inner, profile, &id, &start, &message);
     }
+}
+
+/// A running media job.
+struct Job<'a> {
+    inner: &'a Arc<Inner>,
+    profile: ProfileId,
+    id: &'a str,
+    service: &'a VideoService,
+    token: &'a CancellationToken,
+}
+
+impl Job<'_> {
+    fn progress(&self, persist: bool, edit: impl FnOnce(&mut PrismJobRecord, &mut PrismJobView)) {
+        self.inner
+            .media_progress(self.profile, self.id, persist, edit);
+    }
+}
+
+/// Shows what a job is doing; one just paused stays paused, whatever it was
+/// still about to say.
+fn set_state(record: &mut PrismJobRecord, status: PrismStatus) {
+    if record.state != PrismStatus::Paused.as_str() {
+        record.state = status.as_str().into();
+    }
+}
+
+/// Saves the chosen quality: directly when it is one whole file, and with
+/// yt-dlp when it is not, or when that did not work.
+async fn save_video(
+    job: &Job<'_>,
+    info: &VideoInfo,
+    choice: &Choice,
+    start: &MediaStart,
+    ctx: &mut RequestContext,
+) -> prism_video::Result<PathBuf> {
+    let output = output_for(choice, start);
+    let plan = job.service.plan(info, choice, &output, ctx);
+    if let Some(stream) = DirectStream::of(plan, &start.url, ctx) {
+        if let Some(result) = save_direct(job, stream, start).await {
+            return result;
+        }
+    }
+    let audio_only = choice.kind == ChoiceKind::Audio;
+    let site = media_site(&start.url);
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let task = job.service.plan_ytdlp_forced(info, choice, &output, ctx);
+        let result = run_job(job, &task, audio_only).await;
+        match &result {
+            Err(error) if !job.token.is_cancelled() && attempts < 3 => {
+                match retry_context(site, ctx, &error.to_string()) {
+                    Some(next) => *ctx = next,
+                    None => return result,
+                }
+            }
+            _ => return result,
+        }
+    }
+}
+
+/// Saves `stream` through the segmented engine and lets ffmpeg write its
+/// tags. `None` when that does not work: nothing of it is left then.
+async fn save_direct(
+    job: &Job<'_>,
+    stream: DirectStream,
+    start: &MediaStart,
+) -> Option<prism_video::Result<PathBuf>> {
+    let (inner, profile) = (job.inner, job.profile);
+    let request = stream.request(
+        &start.dir,
+        &inner.settings(profile),
+        &(inner.proxy)(profile),
+    );
+    let resume = inner
+        .record_of(profile, job.id)
+        .and_then(|record| record.checkpoint)
+        .and_then(|checkpoint| stream.resume(&start.dir, &checkpoint));
+    let fetched = stream
+        .fetch(&inner.engine, request, resume, job.token, |now| {
+            job.progress(false, |record, view| {
+                set_state(record, PrismStatus::DownloadingVideo);
+                record.bytes_done = now.downloaded as i64;
+                view.bytes_done = now.downloaded as f64;
+                if let Some(total) = now.total {
+                    record.total_bytes = Some(total as i64);
+                    view.total_bytes = Some(total as f64);
+                }
+                view.speed_bps = now.speed as f64;
+                view.eta_secs = now.eta.map(|eta| eta.as_secs_f64());
+                view.active_connections = now.active_connections;
+                view.segments = view_segments(now);
+            });
+        })
+        .await;
+    // Its own connections are gone, whatever comes next.
+    let ended = |status: PrismStatus, checkpoint: Option<String>| {
+        job.progress(true, |record, view| {
+            set_state(record, status);
+            record.checkpoint = checkpoint;
+            view.speed_bps = 0.0;
+            view.eta_secs = None;
+            view.active_connections = 0;
+            view.segments.clear();
+        });
+    };
+    let file = match fetched {
+        Fetched::Saved(file) => file,
+        Fetched::Stopped(state) => {
+            let paused = inner
+                .record_of(profile, job.id)
+                .is_some_and(|record| record.state == PrismStatus::Paused.as_str());
+            let checkpoint = state.and_then(|state| {
+                if paused {
+                    return stream.checkpoint(*state, &start.url);
+                }
+                prism_engine::remove_part_file(&state.part_path);
+                None
+            });
+            ended(PrismStatus::DownloadingVideo, checkpoint);
+            return Some(Err(prism_video::VideoError::Cancelled));
+        }
+        Fetched::Refused => {
+            ended(PrismStatus::Probing, None);
+            return None;
+        }
+    };
+    ended(PrismStatus::Finalizing, None);
+    let mut post = stream.post;
+    if let Some(input) = post.inputs.first_mut() {
+        input.path = Some(file.clone());
+    }
+    match job
+        .service
+        .postprocess(&post, None, job.token.clone())
+        .await
+    {
+        Ok(saved) => Some(Ok(saved)),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&file).await;
+            job.token.is_cancelled().then_some(Err(error))
+        }
+    }
+}
+
+/// Finds a song by name, then saves the audio of the video found.
+pub(crate) async fn run_audio(
+    inner: Arc<Inner>,
+    profile: ProfileId,
+    id: String,
+    start: AudioStart,
+    token: CancellationToken,
+) {
+    let service = inner.video_for(profile);
+    if service.needs_probe_tools().await {
+        inner.media_finished(
+            profile,
+            &id,
+            Err(Some((PrismErrorCode::ToolsMissing, None))),
+        );
+        return;
+    }
+    let started = SystemTime::now();
+    let result = match search(&service, &start, &token).await {
+        Ok(video) => {
+            let job = Job {
+                inner: &inner,
+                profile,
+                id: &id,
+                service: &service,
+                token: &token,
+            };
+            run_job(&job, &audio_job(&service, &start, &video), true).await
+        }
+        Err(error) => Err(error),
+    };
+    let outcome = match result {
+        Ok(path) => Ok(path),
+        Err(_) if token.is_cancelled() => Err(None),
+        // yt-dlp ends well but names nothing when the search is empty.
+        Err(prism_video::VideoError::Other(_)) => Err(Some((
+            PrismErrorCode::ToolFailed,
+            Some(NO_MATCH_DETAIL.to_string()),
+        ))),
+        Err(error) => Err(Some((
+            PrismErrorCode::from_video(&error),
+            PrismErrorCode::detail_of_video(&error),
+        ))),
+    };
+    if matches!(outcome, Err(Some(_))) {
+        let (dir, name) = (start.dir.clone(), start.file_name.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            for path in audio_leftovers(&dir, &name, started) {
+                let _ = std::fs::remove_file(path);
+            }
+        })
+        .await;
+    }
+    inner.media_finished(profile, &id, outcome);
+}
+
+/// The video a song's search names first.
+async fn search(
+    service: &VideoService,
+    start: &AudioStart,
+    token: &CancellationToken,
+) -> prism_video::Result<Url> {
+    // Nobody follows a search's progress.
+    let run = |job| async move {
+        let (progress, _) = tokio::sync::mpsc::unbounded_channel::<YtProgress>();
+        service.run_ytdlp(&job, progress, token.clone()).await
+    };
+    let named = match run(search_job(&start.track, false)).await {
+        Err(error) if refused_over_ipv6(&error.to_string()) && !token.is_cancelled() => {
+            run(search_job(&start.track, true)).await?
+        }
+        result => result?,
+    };
+    found_video(&named).ok_or_else(|| prism_video::VideoError::Other("no video named".into()))
+}
+
+/// YouTube turns some IPv6 addresses away that it serves over IPv4 (yt-dlp
+/// #18226, #11868). It answers 403, so a search refused so is asked once
+/// more over IPv4; a machine with IPv6 alone keeps its first try.
+fn refused_over_ipv6(message: &str) -> bool {
+    forbidden(message)
+}
+
+/// Shown on the row of a song the search found nothing for.
+const NO_MATCH_DETAIL: &str = "no matching song was found";
+
+/// The partial files a failed lookup left beside `file_name`.
+fn audio_leftovers(dir: &Path, file_name: &str, since: SystemTime) -> Vec<PathBuf> {
+    leftovers_after(dir, since, true, |name| {
+        name.strip_prefix(stem(file_name))
+            .filter(|after| after.starts_with('.'))
+    })
 }
 
 /// Hands a TikTok or Instagram failure the fallback may answer to the
@@ -666,18 +919,14 @@ fn ask_fallback(
 
 /// Runs one yt-dlp job, reporting its progress on the row.
 async fn run_job(
-    inner: &Arc<Inner>,
-    profile: ProfileId,
-    id: &str,
-    service: &VideoService,
-    job: &prism_video::YtDlpJob,
+    job: &Job<'_>,
+    task: &prism_video::YtDlpJob,
     audio_only: bool,
-    token: &CancellationToken,
 ) -> prism_video::Result<PathBuf> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<YtProgress>();
     let reporter = {
-        let inner = inner.clone();
-        let id = id.to_string();
+        let (inner, profile) = (job.inner.clone(), job.profile);
+        let id = job.id.to_string();
         tokio::spawn(async move {
             let mut last = Instant::now() - Duration::from_secs(1);
             let mut first_name: Option<String> = None;
@@ -698,7 +947,7 @@ async fn run_job(
                 last = Instant::now();
                 let status = stage_status(p.stage, audio_only, second);
                 inner.media_progress(profile, &id, false, |record, view| {
-                    record.state = status.as_str().into();
+                    set_state(record, status);
                     if let Some(done) = p.downloaded {
                         record.bytes_done = done as i64;
                         view.bytes_done = done as f64;
@@ -714,7 +963,7 @@ async fn run_job(
             }
         })
     };
-    let result = service.run_ytdlp(job, tx, token.clone()).await;
+    let result = job.service.run_ytdlp(task, tx, job.token.clone()).await;
     let _ = reporter.await;
     result
 }
@@ -886,15 +1135,263 @@ mod tests {
 
     #[test]
     fn options_never_read_other_browsers_cookies() {
-        let o = video_options(Some("http://p:1".into()));
+        let o = video_options(Some("http://p:1".into()), &PrismSettings::default());
         assert!(o.cookies_from_browser.is_none());
         assert!(o.extra_ytdlp_args.is_empty());
         assert!(!o.prefer_system_ffmpeg);
     }
 
     #[test]
+    fn ytdlp_gets_the_spaces_connections_and_limit() {
+        let args = |connections: u32, limit: u32| {
+            let settings = PrismSettings {
+                max_connections: connections,
+                speed_limit_kib: limit,
+                ..PrismSettings::default()
+            };
+            let service = VideoService::new(PathBuf::from("."), video_options(None, &settings));
+            let job = service.plan_ytdlp_forced(
+                &VideoInfo::default(),
+                &Choice::default(),
+                &OutputOptions::default(),
+                &RequestContext::default(),
+            );
+            let line = service.ytdlp_command_line(&job, None);
+            let after = |flag: &str| {
+                let at: Vec<usize> = (0..line.len()).filter(|i| line[*i] == flag).collect();
+                assert!(at.len() < 2, "{flag} twice");
+                // Never past the `--` that ends the options.
+                let end = line.iter().position(|a| a == "--").unwrap();
+                at.first().map(|i| {
+                    assert!(*i < end);
+                    line[i + 1].clone()
+                })
+            };
+            (after("-N").unwrap(), after("--limit-rate"))
+        };
+        let default = PrismSettings::default();
+        assert_eq!(args(default.max_connections, 0), ("8".into(), None));
+        assert_eq!(args(1, 0), ("1".into(), None));
+        assert_eq!(args(0, 0), ("1".into(), None));
+        assert_eq!(args(16, 0), ("16".into(), None));
+        assert_eq!(args(32, 0), ("16".into(), None));
+        // yt-dlp limits each connection by itself: one keeps to the limit.
+        assert_eq!(args(8, 500), ("1".into(), Some("500K".into())));
+    }
+
+    /// A manager whose yt-dlp writes `made`, and the service it runs on.
+    fn with_fake_ytdlp(root: &Path, made: &Path) -> (Arc<Inner>, VideoService) {
+        let manager = PrismManager::new(
+            root.join("tools"),
+            Arc::new(crate::store::MemoryStore::default()),
+            Arc::new(|_| crate::proxy::PrismProxy {
+                mode: crate::proxy::PrismProxyMode::Direct,
+                ..crate::proxy::PrismProxy::system()
+            }),
+            Arc::new(|_| {}),
+        );
+        let named = serde_json::to_string(&made.to_string_lossy()).unwrap();
+        let (script, text) = if cfg!(windows) {
+            let text = format!(
+                "@echo off\r\n>\"{}\" echo yt-dlp\r\necho PRISMFILE {named}\r\n",
+                made.display()
+            );
+            ("yt-dlp.cmd", text)
+        } else {
+            let text = format!(
+                "#!/bin/sh\necho yt-dlp > '{}'\necho 'PRISMFILE {named}'\n",
+                made.display()
+            );
+            ("yt-dlp.sh", text)
+        };
+        let script = root.join(script);
+        std::fs::write(&script, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let options = VideoOptions {
+            ytdlp_path: Some(script),
+            prefer_system_ffmpeg: true,
+            ..video_options(None, &PrismSettings::default())
+        };
+        let service = VideoService::new(root.join("tools"), options);
+        (manager.inner.clone(), service)
+    }
+
+    async fn saved(
+        root: &Path,
+        answer: crate::direct::tests::Answer,
+        data: Arc<Vec<u8>>,
+    ) -> (PathBuf, Vec<String>) {
+        use crate::direct::tests as web;
+        let dir = root.join("saved");
+        std::fs::create_dir(&dir).unwrap();
+        let (inner, service) = with_fake_ytdlp(root, &dir.join("by yt-dlp.mp4"));
+        let (stream, _) = web::serve(data, answer).await;
+        let page = "http://127.0.0.1/watch";
+        let start = MediaStart {
+            url: Url::parse(page).unwrap(),
+            dir: dir.clone(),
+            preset: VideoPreset::BestMp4_1080p,
+            page_title: None,
+            thumbnail_url: None,
+            cookies: None,
+            user_agent: None,
+            subtitles: false,
+        };
+        let path = save_video(
+            &Job {
+                inner: &inner,
+                profile: ProfileId::generate(),
+                id: "job",
+                service: &service,
+                token: &CancellationToken::new(),
+            },
+            &web::info(page, &stream),
+            &web::whole(),
+            &start,
+            &mut RequestContext::default(),
+        )
+        .await
+        .unwrap();
+        (path, web::files(&dir))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_stream_goes_to_ytdlp_and_leaves_nothing() {
+        use crate::direct::tests::{body, Answer};
+        for answer in [Answer::Forbidden, Answer::WebPage, Answer::Expires] {
+            let root = tempfile::tempdir().unwrap();
+            let (path, files) = saved(root.path(), answer, body(24 << 20)).await;
+            assert_eq!(path.file_name().unwrap(), "by yt-dlp.mp4");
+            assert_eq!(files, ["by yt-dlp.mp4"]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_ffmpeg_cannot_finish_goes_to_ytdlp_too() {
+        use crate::direct::tests::{body, Answer};
+        // Arrives whole, and is no video at all.
+        let root = tempfile::tempdir().unwrap();
+        let (path, files) = saved(root.path(), Answer::File, body(1 << 20)).await;
+        assert_eq!(path.file_name().unwrap(), "by yt-dlp.mp4");
+        assert_eq!(files, ["by yt-dlp.mp4"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paused_direct_download_keeps_its_place_and_a_cancelled_one_nothing() {
+        use crate::direct::tests as web;
+        use std::sync::atomic::Ordering;
+        for pause in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("saved");
+            std::fs::create_dir(&dir).unwrap();
+            let (inner, service) = with_fake_ytdlp(root.path(), &dir.join("by yt-dlp.mp4"));
+            let manager = PrismManager {
+                inner: inner.clone(),
+            };
+            let profile = ProfileId::generate();
+            let start = MediaStart {
+                url: Url::parse("http://127.0.0.1/watch").unwrap(),
+                dir: dir.clone(),
+                preset: VideoPreset::BestMp4_1080p,
+                page_title: None,
+                thumbnail_url: None,
+                cookies: None,
+                user_agent: None,
+                subtitles: false,
+            };
+            // A stored job. It ends by itself at once: this manager's own
+            // tools folder is empty.
+            let id = manager.start_media(profile, start.clone()).unwrap().id;
+            let record = || inner.record_of(profile, &id).unwrap();
+            while record().state != PrismStatus::Failed.as_str() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let data = web::body(12 << 20);
+            let save = |stream: String, token: CancellationToken| {
+                let (inner, service, start, id) = (&inner, &service, &start, &id);
+                async move {
+                    let job = Job {
+                        inner,
+                        profile,
+                        id,
+                        service,
+                        token: &token,
+                    };
+                    let info = web::info("http://127.0.0.1/watch", &stream);
+                    let mut ctx = RequestContext::default();
+                    save_video(&job, &info, &web::whole(), start, &mut ctx).await
+                }
+            };
+            let (stream, sent) = web::serve(data.clone(), web::Answer::File).await;
+            let token = CancellationToken::new();
+            let (stop, other) = (token.clone(), inner.clone());
+            let stopped = id.clone();
+            tokio::spawn(async move {
+                while sent.load(Ordering::SeqCst) < 3 << 20 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                other.media_progress(profile, &stopped, true, |record, _| {
+                    if pause {
+                        record.state = PrismStatus::Paused.as_str().into();
+                    }
+                    stop.cancel();
+                });
+            });
+            let ended = save(stream, token).await;
+            assert!(matches!(ended, Err(prism_video::VideoError::Cancelled)));
+            if !pause {
+                assert_eq!(record().checkpoint, None);
+                assert_eq!(web::files(&dir), Vec::<String>::new());
+                continue;
+            }
+            assert_eq!(record().state, PrismStatus::Paused.as_str());
+            assert!(!record().checkpoint.unwrap().contains("s3cret"));
+            assert_eq!(web::files(&dir).len(), 1);
+
+            // Goes on from there under a newly signed address.
+            inner.media_progress(profile, &id, true, |record, _| {
+                record.state = PrismStatus::Queued.as_str().into();
+            });
+            let (stream, sent) = web::serve(data.clone(), web::Answer::File).await;
+            save(stream, CancellationToken::new()).await.unwrap();
+            assert!(sent.load(Ordering::SeqCst) < data.len() - (1 << 20));
+            assert_eq!(record().checkpoint, None);
+            assert_eq!(web::files(&dir), ["by yt-dlp.mp4"]);
+        }
+    }
+
+    /// Needs an ffmpeg on `PATH`, to make a video and to finish it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_video_is_saved_directly_with_its_tags() {
+        use crate::direct::tests::Answer;
+        let root = tempfile::tempdir().unwrap();
+        let clip = root.path().join("clip.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x64"])
+            .args(["-f", "lavfi", "-i", "sine=d=1", "-shortest"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: no ffmpeg on PATH");
+            return;
+        }
+        let data = Arc::new(std::fs::read(&clip).unwrap());
+        let (path, files) = saved(root.path(), Answer::File, data).await;
+        assert_eq!(path.file_name().unwrap(), "Clip [1].mp4");
+        assert_eq!(files, ["Clip [1].mp4"]);
+        let bytes = std::fs::read(&path).unwrap();
+        let has = |text: &[u8]| bytes.windows(text.len()).any(|w| w == text);
+        assert!(has(b"Clip") && has(b"http://127.0.0.1/watch"));
+        assert!(has(b"avc1") && has(b"mp4a"));
+    }
+
+    #[test]
     fn zephium_keeps_its_own_ytdlp_with_the_youtube_solver_and_a_short_probe() {
-        let o = video_options(None);
+        let o = video_options(None, &PrismSettings::default());
         assert!(o.prefer_managed_ytdlp);
         assert!(o.ejs_remote_components);
         assert_eq!(o.probe_timeout(), Duration::from_secs(PROBE_TIMEOUT_SECS));
@@ -968,6 +1465,37 @@ mod tests {
         .is_empty());
         assert!(leftovers(dir.path(), "../x", before, true).is_empty());
         assert!(leftovers(dir.path(), "", before, true).is_empty());
+    }
+
+    #[test]
+    fn only_a_refused_search_is_asked_again_over_ipv4() {
+        assert!(refused_over_ipv6(
+            "ERROR: query \"A - B audio\" page 1: Unable to download API page: \
+             HTTP Error 403: Forbidden (caused by <HTTPError 403: Forbidden>)"
+        ));
+        assert!(!refused_over_ipv6("ERROR: Unable to connect to proxy"));
+        assert!(!refused_over_ipv6("ERROR: Sign in to confirm your age"));
+    }
+
+    #[test]
+    fn a_failed_lookup_removes_only_its_own_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = SystemTime::now() - Duration::from_secs(60);
+        for name in [
+            "A - B.webm.part",
+            "A - B.webm.ytdl",
+            "A - B.mp3",
+            "A - B (live).webm.part",
+            "holiday.part",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let mut names: Vec<String> = audio_leftovers(dir.path(), "A - B.mp3", before)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["A - B.webm.part", "A - B.webm.ytdl"]);
     }
 
     #[test]

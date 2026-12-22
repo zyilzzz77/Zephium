@@ -9,6 +9,7 @@
   import { airspaceCut } from "$session/airspace.svelte";
   import Button from "$shared/ui/Button";
   import Checkbox from "$shared/ui/Checkbox";
+  import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import * as m from "$shared/i18n/messages";
@@ -23,6 +24,7 @@
   } from "../lib/prism-format";
   import Thumbnail from "./Thumbnail.svelte";
   import ToolsBanner from "./ToolsBanner.svelte";
+  import TrackChecklist from "./TrackChecklist.svelte";
 
   const KEY = "prism-picker";
   /** Past the native probe's own limit (40 s) and the cookie read, the
@@ -37,6 +39,18 @@
 
   let target = $derived(prism.picker());
   let open = $derived(target !== null);
+  /** Songs named by a page, found by name: no video, no page to read. */
+  let lookup = $derived(target?.lookup ?? null);
+  let many = $derived((lookup?.tracks.length ?? 0) > 1 || lookup?.collection != null);
+  /** Places of the songs left out; each new list starts with all chosen. */
+  let left = $state<ReadonlySet<number>>(new Set());
+  let chosen = $derived(lookup?.tracks.filter((_, at) => !left.has(at)) ?? []);
+  /** Several songs of a list go to a folder of its own, one song does not. */
+  let folder = $derived.by(() => {
+    const base = prism.folder() ?? "";
+    const own = chosen.length > 1 ? lookup?.folder : null;
+    return base && own ? `${base}${base.includes("\\") ? "\\" : "/"}${own}` : base;
+  });
   let toolsReady = $derived(prism.tools()?.ready === true);
 
   let probe = $state<MediaProbeView | null>(null);
@@ -71,8 +85,11 @@
     }
     const settings = prism.settings();
     const preferred = settings?.default_video_quality ?? "best_mp4_1080p";
-    preset = preferred;
-    mode = isAudioPreset(preferred) ? "audio" : "video";
+    left = new Set();
+    // Not read back from `mode`: that would seed again on every switch.
+    const audio = isAudioPreset(preferred);
+    mode = target?.lookup || audio ? "audio" : "video";
+    preset = target?.lookup && !audio ? "mp3_320k" : preferred;
     subtitles = settings?.subtitles ?? false;
     // YouTube reads public videos best signed out; other sites often need
     // the Space's sign-in for their posts.
@@ -86,7 +103,7 @@
   /** Reads qualities once the tools are there; installing continues here. */
   $effect(() => {
     const media = target?.media;
-    if (!media || !toolsReady) return;
+    if (!media || !toolsReady || target?.lookup) return;
     const key = `${media.url}|${useCookies}|${attempt}`;
     if (key === probedFor) return;
     probedFor = key;
@@ -182,6 +199,11 @@
     if (!current || busy) return;
     busy = true;
     try {
+      if (current.lookup) {
+        if (chosen.length && (await prism.lookUpSongs(chosen, preset, current.lookup)))
+          prism.closePicker();
+        return;
+      }
       const ok = await prism.downloadMedia({
         url: probe?.url ?? current.media.url,
         tabId: current.tabId,
@@ -228,18 +250,25 @@
   <div
     class="quality-picker"
     role="dialog"
-    aria-label={m.prism_picker_title()}
+    aria-label={lookup ? m.prism_lookup_title() : m.prism_picker_title()}
     data-airspace-key={KEY}
     use:airspaceCut={{ key: KEY, active: open, radius: 18 }}
   >
     <header class="head">
       <span class="thumb" aria-hidden="true">
-        <Thumbnail url={thumbnail} />
+        <Thumbnail url={thumbnail}
+          >{#snippet fallback()}{#if lookup}<span class="song"
+                ><Icon icon={MusicNote01Icon} size={20} /></span
+              >{/if}{/snippet}</Thumbnail
+        >
       </span>
       <span class="what">
         <strong class="title" {title}>{title}</strong>
         <span class="meta">
-          <span class="site">{site}</span>{#if duration}<span>{duration}</span>{/if}
+          <span class="site">{site}</span>{#if duration}<span>{duration}</span
+            >{/if}{#if many && lookup}<span
+              >{m.prism_lookup_count({ count: String(lookup.tracks.length) })}</span
+            >{/if}
         </span>
       </span>
       <IconButton
@@ -255,13 +284,27 @@
       <ToolsBanner />
     {/if}
 
+    {#if lookup && many}
+      <TrackChecklist
+        tracks={lookup.tracks}
+        total={lookup.total}
+        {left}
+        onchange={(next) => (left = next)}
+      />
+    {/if}
+
     <SegmentedControl
       label={m.prism_picker_quality()}
       size="compact"
       full
       value={mode}
       options={[
-        { value: "video", label: m.prism_picker_video(), icon: Video01Icon },
+        {
+          value: "video",
+          label: m.prism_picker_video(),
+          icon: Video01Icon,
+          disabled: lookup !== null,
+        },
         { value: "audio", label: m.prism_picker_audio(), icon: MusicNote01Icon },
       ]}
       onchange={switchMode}
@@ -305,36 +348,42 @@
       </div>
     {/if}
 
-    <div class="options">
-      {#if mode === "video"}<Checkbox
-          label={m.prism_picker_subtitles()}
-          checked={subtitles}
-          disabled={probe !== null && !probe.has_subtitles}
-          onchange={(value) => (subtitles = value)}
-        />{/if}
-      <Checkbox
-        label={target.media.site === "youtube"
-          ? m.prism_picker_youtube_cookies()
-          : m.prism_picker_cookies()}
-        checked={useCookies}
-        onchange={(value) => (useCookies = value)}
-      />
-      <Checkbox
-        label={m.prism_picker_default()}
-        checked={makeDefault}
-        onchange={(value) => (makeDefault = value)}
-      />
-    </div>
+    {#if lookup}
+      <p class="status">{m.prism_lookup_note()}</p>
+    {:else}<div class="options">
+        {#if mode === "video"}<Checkbox
+            label={m.prism_picker_subtitles()}
+            checked={subtitles}
+            disabled={probe !== null && !probe.has_subtitles}
+            onchange={(value) => (subtitles = value)}
+          />{/if}
+        <Checkbox
+          label={target.media.site === "youtube"
+            ? m.prism_picker_youtube_cookies()
+            : m.prism_picker_cookies()}
+          checked={useCookies}
+          onchange={(value) => (useCookies = value)}
+        />
+        <Checkbox
+          label={m.prism_picker_default()}
+          checked={makeDefault}
+          onchange={(value) => (makeDefault = value)}
+        />
+      </div>{/if}
 
     <footer class="foot">
-      <span class="folder" title={prism.folder() ?? ""}
-        >{prism.folder() ? m.prism_picker_folder({ folder: prism.folder() ?? "" }) : ""}</span
-      >
+      <span class="folder" title={folder}>{folder ? m.prism_picker_folder({ folder }) : ""}</span>
       <Button
         variant="primary"
         pending={busy}
-        disabled={refusal === "drm" || refusal === "unsupported" || refusal === "invalid_url"}
-        onclick={() => void download()}>{m.prism_picker_download()}</Button
+        disabled={refusal === "drm" ||
+          refusal === "unsupported" ||
+          refusal === "invalid_url" ||
+          (lookup !== null && !chosen.length)}
+        onclick={() => void download()}
+        >{many
+          ? m.prism_lookup_download({ count: String(chosen.length) })
+          : m.prism_picker_download()}</Button
       >
     </footer>
   </div>
@@ -382,6 +431,13 @@
     overflow: hidden;
     border-radius: var(--radius-inset);
     background: var(--color-fill);
+  }
+
+  .song {
+    display: grid;
+    height: 100%;
+    place-items: center;
+    color: var(--color-muted);
   }
 
   .what {

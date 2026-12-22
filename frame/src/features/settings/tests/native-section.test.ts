@@ -44,3 +44,12 @@ test("a connection link decodes its service and a malformed link still opens Con
   expect(section()).toBe("mcp");
   expect(highlighted()).toBeNull();
 });
+
+test("the Downloads page's limit opens Downloads at its speed limit", () => {
+  handleNativeSection("settings.section.downloads.speed");
+  expect(section()).toBe("downloads");
+  expect(highlighted()).toBe("downloads.prism.speed");
+  handleNativeSection("settings.section.downloads");
+  expect(section()).toBe("downloads");
+  expect(highlighted()).toBeNull();
+});

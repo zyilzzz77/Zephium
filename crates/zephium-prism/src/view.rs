@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::policy::MediaSite;
+use crate::settings::VideoPreset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -221,6 +222,16 @@ pub struct PrismJobView {
     #[serde(default)]
     pub via_fallback: bool,
     pub created_at: f64,
+}
+
+impl PrismJobView {
+    /// Whether the job saves sound alone: a song, or a video's audio.
+    pub fn is_audio(&self) -> bool {
+        self.format_preset
+            .as_deref()
+            .and_then(VideoPreset::parse)
+            .is_some_and(VideoPreset::is_audio)
+    }
 }
 
 /// Longest error detail shown, in characters.

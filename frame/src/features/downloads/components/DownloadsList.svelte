@@ -23,10 +23,13 @@
   import * as m from "$shared/i18n/messages";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
   import FileGlyph from "./FileGlyph.svelte";
+  import { prism } from "../lib/prism.svelte";
   import { TransferRate, transferLine } from "../lib/transfer";
   import { downloadDetail, downloadErrors, downloadReason } from "../lib/errors";
 
-  let { profile }: { profile: string } = $props();
+  /** `beneath` sets the list under the Prism queue, as a card of its own that
+   *  shows only once it has something to say. */
+  let { profile, beneath = false }: { profile: string; beneath?: boolean } = $props();
   let session = $state.raw(untrack(() => new DownloadSession(profile)));
   $effect(() => {
     const next = new DownloadSession(profile);
@@ -87,6 +90,15 @@
     return grouped;
   });
   let clearable = $derived(session.entries.some(finished));
+  // Where the Prism queue is not kept (a Private Space), this list is the page.
+  let silent = $derived(
+    beneath &&
+      !prism.failed() &&
+      session.supported &&
+      !session.entries.length &&
+      !session.error &&
+      !session.cleanup.error,
+  );
 
   function hostOf(source: string) {
     try {
@@ -126,168 +138,177 @@
   >
 {/snippet}
 
-<section
-  class="downloads-list"
-  aria-label={m.browser_downloads_title()}
-  aria-busy={session.loading}
->
-  {#if session.error}
-    <div class="notice" role="alert">
-      <p>{downloadErrors[session.error]()}</p>
-      <Button size="compact" variant="ghost" onclick={() => void session.retry()}
-        >{m.surface_retry()}</Button
-      >
-    </div>
-  {/if}
-  {#if session.cleanup.error}
-    <div class="notice" role="alert">
-      <p>{m.download_cleanup_error()}</p>
-      <Button
-        size="compact"
-        variant="ghost"
-        disabled={session.busy || session.cleanup.running}
-        onclick={() => void session.perform({ kind: "retry_cleanup" })}
-      >
-        {session.cleanup.running ? m.download_cleanup_running() : m.download_cleanup_retry()}
-      </Button>
-    </div>
-  {/if}
-  {#if !session.supported}<p class="notice" role="status">{m.download_error_unsupported()}</p>{/if}
-  {#if !session.entries.length && !session.error}
-    {#if session.loading}<p class="loading" role="status">{m.download_loading()}</p>
-    {:else}<EmptyState title={m.download_empty_title()} description={m.download_empty()}>
-        {#snippet icon()}<Icon icon={Download04Icon} size={22} />{/snippet}
-      </EmptyState>{/if}
-  {/if}
-  {#each days as group, index (group.label)}
-    <div class="day">
-      <h3>{group.label}</h3>
-      {#if index === 0 && clearable}<Button
+{#if !silent}<section
+    class="downloads-list"
+    data-beneath={beneath || undefined}
+    aria-label={beneath ? m.prism_browser_title() : m.browser_downloads_title()}
+    aria-busy={session.loading}
+  >
+    {#if beneath}<h2>{m.prism_browser_title()}</h2>{/if}
+    {#if session.error}
+      <div class="notice" role="alert">
+        <p>{downloadErrors[session.error]()}</p>
+        <Button size="compact" variant="ghost" onclick={() => void session.retry()}
+          >{m.surface_retry()}</Button
+        >
+      </div>
+    {/if}
+    {#if session.cleanup.error}
+      <div class="notice" role="alert">
+        <p>{m.download_cleanup_error()}</p>
+        <Button
           size="compact"
           variant="ghost"
-          aria-label={m.download_clear_label()}
-          disabled={session.busy}
-          onclick={() => void session.perform({ kind: "clear" })}>{m.download_clear()}</Button
-        >{/if}
-    </div>
-    <ul>
-      {#each group.entries as entry (entry.id)}
-        {@const progress = downloadProgress(entry)}
-        {@const problem =
-          entry.state === "failed" ||
-          entry.state === "interrupted" ||
-          entry.state === "held" ||
-          (entry.state === "paused" && entry.error !== null)}
-        <li data-state={entry.state}>
-          {#if entry.state === "completed"}<button
-              type="button"
-              class="body"
-              aria-label={m.download_open_named({ name: entry.filename })}
-              disabled={session.busy}
-              onclick={() => void session.perform({ kind: "open", id: entry.id })}
-            >
-              <FileGlyph filename={entry.filename} />
-              <span class="copy">{@render name(entry)}<span class="line">{line(entry)}</span></span>
-            </button>{:else}<div class="body">
-              <FileGlyph filename={entry.filename} alert={problem} />
-              <span class="copy"
-                >{@render name(entry)}<span
-                  class="line"
-                  title={entry.error
-                    ? downloadDetail(entry.error, entry.state === "paused")
-                    : undefined}>{line(entry)}</span
-                >
-                {#if entry.state === "receiving" || entry.state === "pending"}<span
-                    class="track"
-                    role="progressbar"
-                    aria-label={m.download_progress({ name: entry.filename })}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={progress === undefined ? undefined : Math.round(progress * 100)}
-                    data-indeterminate={progress === undefined}
-                    ><i style:transform={progress === undefined ? undefined : `scaleX(${progress})`}
-                    ></i></span
-                  >{/if}
-                {#if problem && folderProblem(entry.error)}<span class="fixes">
-                    {#if entry.error === "permission" && IS_MAC}<Button
-                        size="compact"
-                        variant="secondary"
-                        onclick={() => session.openAccessSettings()}
-                        >{m.download_allow_access()}</Button
-                      >{/if}<Button
-                      size="compact"
-                      variant="ghost"
-                      disabled={session.busy}
-                      onclick={() => void session.perform({ kind: "choose_directory" })}
-                      >{m.download_change_folder()}</Button
-                    ></span
-                  >{/if}</span
+          disabled={session.busy || session.cleanup.running}
+          onclick={() => void session.perform({ kind: "retry_cleanup" })}
+        >
+          {session.cleanup.running ? m.download_cleanup_running() : m.download_cleanup_retry()}
+        </Button>
+      </div>
+    {/if}
+    {#if !session.supported}<p class="notice" role="status">
+        {m.download_error_unsupported()}
+      </p>{/if}
+    {#if !session.entries.length && !session.error}
+      {#if session.loading}<p class="loading" role="status">{m.download_loading()}</p>
+      {:else}<EmptyState title={m.download_empty_title()} description={m.download_empty()}>
+          {#snippet icon()}<Icon icon={Download04Icon} size={22} />{/snippet}
+        </EmptyState>{/if}
+    {/if}
+    {#each days as group, index (group.label)}
+      <div class="day">
+        <h3>{group.label}</h3>
+        {#if index === 0 && clearable}<Button
+            size="compact"
+            variant="ghost"
+            aria-label={m.download_clear_label()}
+            disabled={session.busy}
+            onclick={() => void session.perform({ kind: "clear" })}>{m.download_clear()}</Button
+          >{/if}
+      </div>
+      <ul>
+        {#each group.entries as entry (entry.id)}
+          {@const progress = downloadProgress(entry)}
+          {@const problem =
+            entry.state === "failed" ||
+            entry.state === "interrupted" ||
+            entry.state === "held" ||
+            (entry.state === "paused" && entry.error !== null)}
+          <li data-state={entry.state}>
+            {#if entry.state === "completed"}<button
+                type="button"
+                class="body"
+                aria-label={m.download_open_named({ name: entry.filename })}
+                disabled={session.busy}
+                onclick={() => void session.perform({ kind: "open", id: entry.id })}
               >
-            </div>{/if}
-          <div class="actions">
-            {#if entry.state === "held"}<Button
-                size="compact"
-                variant="secondary"
-                disabled={session.busy}
-                onclick={() => void session.perform({ kind: "keep", id: entry.id })}
-                >{m.download_keep()}</Button
-              ><Button
-                size="compact"
-                variant="ghost"
-                disabled={session.busy}
-                onclick={() => void session.perform({ kind: "discard", id: entry.id })}
-                >{m.download_discard()}</Button
-              >{/if}
-            {#if entry.state === "receiving"}<IconButton
-                icon={PauseIcon}
-                label={m.download_pause()}
-                size={14}
-                buttonSize={26}
-                disabled={session.busy}
-                onclick={() => void session.perform({ kind: "pause", id: entry.id })}
-              />{/if}
-            {#if entry.state === "paused"}<Button
-                size="compact"
-                variant="secondary"
-                disabled={session.busy}
-                onclick={() => void session.perform({ kind: "resume", id: entry.id })}
-                >{entry.error ? m.download_resume() : m.download_resume_paused()}</Button
-              >{/if}
-            {#if entry.state === "pending" || entry.state === "receiving" || entry.state === "paused"}<IconButton
-                icon={Cancel01Icon}
-                label={m.download_cancel()}
-                size={14}
-                buttonSize={26}
-                disabled={session.busy}
-                onclick={() => void session.perform({ kind: "cancel", id: entry.id })}
-              />{/if}
-            {#if entry.state === "completed"}<IconButton
-                icon={FolderOpenIcon}
-                label={m.download_reveal()}
-                size={15}
-                buttonSize={26}
-                disabled={session.busy}
-                onclick={() => void session.perform({ kind: "reveal", id: entry.id })}
-              />{/if}
-            {#if finished(entry)}<IconButton
-                icon={Delete02Icon}
-                label={m.download_forget()}
-                size={15}
-                buttonSize={26}
-                disabled={session.busy}
-                onclick={() => void session.perform({ kind: "forget", id: entry.id })}
-              />{/if}
-          </div>
-        </li>
-      {/each}
-    </ul>
-  {/each}
-  {#if session.next}<Button
-      variant="ghost"
-      disabled={session.loading || !session.canLoadMore}
-      onclick={() => void session.reload(true)}>{m.download_more()}</Button
-    >{/if}
-</section>
+                <FileGlyph filename={entry.filename} />
+                <span class="copy"
+                  >{@render name(entry)}<span class="line">{line(entry)}</span></span
+                >
+              </button>{:else}<div class="body">
+                <FileGlyph filename={entry.filename} alert={problem} />
+                <span class="copy"
+                  >{@render name(entry)}<span
+                    class="line"
+                    title={entry.error
+                      ? downloadDetail(entry.error, entry.state === "paused")
+                      : undefined}>{line(entry)}</span
+                  >
+                  {#if entry.state === "receiving" || entry.state === "pending"}<span
+                      class="track"
+                      role="progressbar"
+                      aria-label={m.download_progress({ name: entry.filename })}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={progress === undefined
+                        ? undefined
+                        : Math.round(progress * 100)}
+                      data-indeterminate={progress === undefined}
+                      ><i
+                        style:transform={progress === undefined ? undefined : `scaleX(${progress})`}
+                      ></i></span
+                    >{/if}
+                  {#if problem && folderProblem(entry.error)}<span class="fixes">
+                      {#if entry.error === "permission" && IS_MAC}<Button
+                          size="compact"
+                          variant="secondary"
+                          onclick={() => session.openAccessSettings()}
+                          >{m.download_allow_access()}</Button
+                        >{/if}<Button
+                        size="compact"
+                        variant="ghost"
+                        disabled={session.busy}
+                        onclick={() => void session.perform({ kind: "choose_directory" })}
+                        >{m.download_change_folder()}</Button
+                      ></span
+                    >{/if}</span
+                >
+              </div>{/if}
+            <div class="actions">
+              {#if entry.state === "held"}<Button
+                  size="compact"
+                  variant="secondary"
+                  disabled={session.busy}
+                  onclick={() => void session.perform({ kind: "keep", id: entry.id })}
+                  >{m.download_keep()}</Button
+                ><Button
+                  size="compact"
+                  variant="ghost"
+                  disabled={session.busy}
+                  onclick={() => void session.perform({ kind: "discard", id: entry.id })}
+                  >{m.download_discard()}</Button
+                >{/if}
+              {#if entry.state === "receiving"}<IconButton
+                  icon={PauseIcon}
+                  label={m.download_pause()}
+                  size={14}
+                  buttonSize={26}
+                  disabled={session.busy}
+                  onclick={() => void session.perform({ kind: "pause", id: entry.id })}
+                />{/if}
+              {#if entry.state === "paused"}<Button
+                  size="compact"
+                  variant="secondary"
+                  disabled={session.busy}
+                  onclick={() => void session.perform({ kind: "resume", id: entry.id })}
+                  >{entry.error ? m.download_resume() : m.download_resume_paused()}</Button
+                >{/if}
+              {#if entry.state === "pending" || entry.state === "receiving" || entry.state === "paused"}<IconButton
+                  icon={Cancel01Icon}
+                  label={m.download_cancel()}
+                  size={14}
+                  buttonSize={26}
+                  disabled={session.busy}
+                  onclick={() => void session.perform({ kind: "cancel", id: entry.id })}
+                />{/if}
+              {#if entry.state === "completed"}<IconButton
+                  icon={FolderOpenIcon}
+                  label={m.download_reveal()}
+                  size={15}
+                  buttonSize={26}
+                  disabled={session.busy}
+                  onclick={() => void session.perform({ kind: "reveal", id: entry.id })}
+                />{/if}
+              {#if finished(entry)}<IconButton
+                  icon={Delete02Icon}
+                  label={m.download_forget()}
+                  size={15}
+                  buttonSize={26}
+                  disabled={session.busy}
+                  onclick={() => void session.perform({ kind: "forget", id: entry.id })}
+                />{/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/each}
+    {#if session.next}<Button
+        variant="ghost"
+        disabled={session.loading || !session.canLoadMore}
+        onclick={() => void session.reload(true)}>{m.download_more()}</Button
+      >{/if}
+  </section>{/if}
 
 <style>
   .downloads-list {
@@ -295,6 +316,20 @@
     align-content: start;
     gap: 2px;
     min-width: 0;
+  }
+
+  .downloads-list[data-beneath] {
+    padding: 14px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-card);
+    background: var(--color-card);
+  }
+
+  h2 {
+    margin: 0 0 6px;
+    color: var(--color-text);
+    font-size: var(--text-label);
+    font-weight: 600;
   }
 
   .notice {

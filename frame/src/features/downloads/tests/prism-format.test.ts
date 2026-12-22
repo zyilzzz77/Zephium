@@ -4,6 +4,7 @@ import {
   combinedProgress,
   filterCounts,
   formatDuration,
+  groupJobs,
   jobLine,
   jobProgress,
   matchesFilter,
@@ -43,9 +44,11 @@ describe("filters", () => {
       job({ id: "d", status: "completed", kind: "media", media_site: "youtube" }),
       job({ id: "e", status: "merging", kind: "media" }),
     ];
-    expect(filterCounts(jobs)).toEqual({ all: 5, active: 2, media: 2, completed: 1, stopped: 2 });
-    expect(matchesFilter(jobs[3]!, "completed")).toBe(true);
+    expect(filterCounts(jobs)).toEqual({ all: 5, active: 2, media: 2, files: 3, paused: 1 });
+    expect(matchesFilter(jobs[3]!, "files")).toBe(false);
     expect(matchesFilter(jobs[1]!, "active")).toBe(false);
+    // A failed download stopped by itself; it is not one the person paused.
+    expect(matchesFilter(jobs[2]!, "paused")).toBe(false);
   });
 
   test("search the name, title and address, ignoring case", () => {
@@ -103,11 +106,49 @@ describe("labels", () => {
   });
 
   test("describe a running, finished and failed job", () => {
-    const running = jobLine(job());
-    expect(running).toContain("Downloading");
-    expect(running).toContain("4 connections");
-    expect(running).toContain("left");
-    expect(jobLine(job({ status: "completed" }))).toMatch(/^Done/);
+    const mib = 1024 * 1024;
+    // Its bar already says it is downloading, so the line is only numbers.
+    expect(
+      jobLine(
+        job({ bytes_done: 16 * mib, total_bytes: 38 * mib, speed_bps: 14.8 * mib, eta_secs: 110 }),
+      ),
+    ).toBe("16 MB / 38 MB · 14.8 MB/s · 2 min left");
+    // With no number yet, or another step under way, the step is named.
+    expect(jobLine(job({ bytes_done: 0, total_bytes: null, speed_bps: 0, eta_secs: null }))).toBe(
+      "Downloading",
+    );
+    expect(jobLine(job({ status: "merging", speed_bps: 0, eta_secs: null }))).toMatch(
+      /^Merging · /,
+    );
+    expect(jobLine(job({ status: "completed", total_bytes: 12.4 * mib }))).toBe("Done · 12.4 MB");
     expect(jobLine(job({ status: "failed", error: "disk_full" }))).toBe("Disk is full");
+  });
+});
+
+describe("groups", () => {
+  const now = new Date(2026, 11, 22, 15, 0);
+  const at = (...date: [number, number, number, number, number]) =>
+    new Date(...date).getTime() / 1000;
+
+  test("put running jobs first, then paused ones, then the rest by day", () => {
+    const jobs = [
+      job({ id: "done", status: "completed", created_at: at(2026, 11, 22, 0, 1) }),
+      job({ id: "run", created_at: at(2026, 11, 20, 9, 0) }),
+      job({ id: "old", status: "completed", created_at: at(2026, 11, 21, 23, 59) }),
+      job({ id: "failed", status: "failed", created_at: at(2026, 11, 22, 14, 0) }),
+      job({ id: "held", status: "paused", created_at: at(2026, 11, 22, 14, 0) }),
+      job({ id: "undated", status: "cancelled", created_at: null }),
+    ];
+    expect(groupJobs(jobs, now).map((group) => [group.key, group.jobs.map((j) => j.id)])).toEqual([
+      ["active", ["run"]],
+      ["paused", ["held"]],
+      ["today", ["done", "failed"]],
+      ["earlier", ["old", "undated"]],
+    ]);
+  });
+
+  test("leave out a group with nothing in it", () => {
+    expect(groupJobs([], now)).toEqual([]);
+    expect(groupJobs([job()], now).map((group) => group.key)).toEqual(["active"]);
   });
 });

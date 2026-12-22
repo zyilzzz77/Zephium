@@ -68,6 +68,11 @@ export function handleNativeSection(id: string) {
     select("mcp", target);
     return;
   }
+  // The Downloads page's speed limit opens at the setting it shows.
+  if (id === "settings.section.downloads.speed") {
+    select("downloads", "downloads.prism.speed");
+    return;
+  }
   if (id.startsWith("settings.section.") && (PAGES as readonly string[]).includes(section))
     select(section as SettingsSection);
 }

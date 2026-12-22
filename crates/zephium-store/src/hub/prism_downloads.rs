@@ -55,7 +55,10 @@ impl PrismJobRecord {
     fn admissible(&self) -> bool {
         fits(&self.id)
             && self.id.len() <= 64
-            && matches!(self.kind.as_str(), "file" | "media" | "fallback")
+            && matches!(
+                self.kind.as_str(),
+                "file" | "media" | "fallback" | "audio_search"
+            )
             && fits(&self.url)
             && fits(&self.file_name)
             && fits(&self.dir)
@@ -401,6 +404,21 @@ mod tests {
         assert!(!hub
             .prism_upsert_job(ProfileId::generate(), &job("y", "paused"))
             .unwrap());
+    }
+
+    #[test]
+    fn every_kind_the_manager_queues_is_stored() {
+        let mut hub = Hub::in_memory().unwrap();
+        let profile = ProfileId::generate();
+        let (a, b) = (SpaceId::generate(), SpaceId::generate());
+        hub.save(&session(profile, a, b, ProfileId::generate()))
+            .unwrap();
+        for kind in ["file", "media", "fallback", "audio_search"] {
+            let mut row = job(kind, "queued");
+            row.kind = kind.into();
+            assert!(hub.prism_upsert_job(profile, &row).unwrap(), "{kind}");
+        }
+        assert_eq!(hub.prism_list_jobs(profile).unwrap().len(), 4);
     }
 
     #[test]

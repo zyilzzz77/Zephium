@@ -3,7 +3,9 @@
 //! kept per Space isolation identity (`storage_profile`) in Zephium's own
 //! SQLite store; Prism's own core, database and torrent support are not used.
 
+mod direct;
 pub mod fallback;
+pub mod lookup;
 pub mod manager;
 pub mod media;
 pub mod policy;
@@ -18,6 +20,9 @@ pub use fallback::{
     clean_key as clean_fallback_key, fallback_base, fallback_site, fallback_triggers,
     FallbackError, FallbackHook, FallbackItem, FallbackMedia, FallbackRequest,
     DEFAULT_FALLBACK_BASE,
+};
+pub use lookup::{
+    lookup_tracks, AudioBatch, AudioCollection, AudioTrack, CollectionType, MAX_LOOKUP_TRACKS,
 };
 pub use manager::{FileStart, PrismManager, PrismRefusal, ProgressSink};
 pub use media::{

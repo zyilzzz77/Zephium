@@ -568,6 +568,26 @@ Private receipts stay in memory and drain on orderly closure; abrupt process dea
 can leave an incomplete hidden staging directory at the selected destination.
 Quarantine is OS provenance, not malware scanning.
 
+**Songs looked up by name.** On `open.spotify.com` the page script reads only the
+artist and title the page prints, and a press only opens the picker. The engine
+accepts song names from no other host and drops every other press there. The host
+cleans the text (control and invisible characters, leading dashes, length, at most
+50 songs) before it can become a search, and yt-dlp receives that search as its
+last argument after `--`. Spotify's audio, DRM, cookies and addresses are never
+read or passed on; the search and the download it leads to carry no cookies.
+Several songs of an album or a playlist go to one folder of its name inside the
+Space's verified folder. That name is page text too: the host builds it again from
+the cleaned names, turns `/` and `\` into `-`, removes what Windows reserves, and
+keeps it to 80 characters, so it is always one directory and never a path.
+
+**Media saved without yt-dlp.** yt-dlp reads every page and names every stream. A
+stream that is one whole MP4 file on an `https` address may then be fetched by the
+Prism engine, through the Space's proxy, connections and speed limit. A stream that
+would need the Space's cookies never takes this way, and the engine drops cookies
+when an address leads to another site. Any refusal, including a 403 or a web page in
+place of the file, removes what was fetched and hands the download to yt-dlp. A
+paused one stores the page's address, never the signed address of the stream.
+
 **Human downloads on Windows.** The adapter retains the original WebView2
 DownloadStarting event/deferral and operation. Default cancellation and hidden
 native download UI precede host admission. Cookies, POST bodies and blob/data

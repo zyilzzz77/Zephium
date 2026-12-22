@@ -217,11 +217,12 @@ test("a fetched thumbnail replaces the glyph", async () => {
   expect(tile.querySelector("svg")).toBeNull();
 });
 
-test("Download settings opens Settings → Downloads", async () => {
-  const openSettings = vi.fn();
-  render(PrismDownloads, { profile: PROFILE, openSettings });
-  await userEvent.click(page.getByRole("button", { name: "Download settings" }));
-  expect(openSettings).toHaveBeenCalledOnce();
+test("the limit opens the speed limit's own setting", async () => {
+  native.list.mockResolvedValue(listed({ settings: { ...settings, speed_limit_kib: 2048 } }));
+  const openLimit = vi.fn();
+  render(PrismDownloads, { profile: PROFILE, openLimit });
+  await userEvent.click(page.getByRole("button", { name: /^Limit: 2(\.0)? MB\/s$/ }));
+  expect(openLimit).toHaveBeenCalledOnce();
 });
 
 test("a refused TikTok read offers the fallback API, which queues the post", async () => {

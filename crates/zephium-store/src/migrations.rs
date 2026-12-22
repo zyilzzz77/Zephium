@@ -2021,6 +2021,45 @@ pub static META: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 34,
+        up: |tx| {
+            // Two more kinds of Prism job: a file the fallback API named
+            // (v33 refused them, so none could be queued) and a song looked
+            // up by name. A CHECK cannot be changed in place; every row and
+            // column is carried over as it is.
+            tx.execute_batch(
+                "CREATE TABLE prism_download_jobs_next (
+                     id TEXT PRIMARY KEY
+                         CHECK (length(CAST(id AS BLOB)) BETWEEN 1 AND 64),
+                     storage_profile TEXT NOT NULL,
+                     kind TEXT NOT NULL
+                         CHECK (kind IN ('file', 'media', 'fallback', 'audio_search')),
+                     url TEXT NOT NULL CHECK (length(CAST(url AS BLOB)) BETWEEN 1 AND 4096),
+                     file_name TEXT NOT NULL
+                         CHECK (length(CAST(file_name AS BLOB)) BETWEEN 1 AND 4096),
+                     dir TEXT NOT NULL CHECK (length(CAST(dir AS BLOB)) BETWEEN 1 AND 4096),
+                     state TEXT NOT NULL CHECK (length(CAST(state AS BLOB)) BETWEEN 1 AND 32),
+                     bytes_done INTEGER NOT NULL CHECK (bytes_done >= 0),
+                     total_bytes INTEGER CHECK (total_bytes IS NULL OR total_bytes >= 0),
+                     media_site TEXT,
+                     thumbnail_url TEXT,
+                     page_title TEXT,
+                     format_preset TEXT,
+                     error_code TEXT,
+                     checkpoint TEXT
+                         CHECK (checkpoint IS NULL OR length(CAST(checkpoint AS BLOB)) <= 262144),
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 ) STRICT;
+                 INSERT INTO prism_download_jobs_next SELECT * FROM prism_download_jobs;
+                 DROP TABLE prism_download_jobs;
+                 ALTER TABLE prism_download_jobs_next RENAME TO prism_download_jobs;
+                 CREATE INDEX prism_download_jobs_space
+                     ON prism_download_jobs(storage_profile, created_at);",
+            )
+        },
+    },
 ];
 
 fn record_media(tx: &Transaction) -> rusqlite::Result<()> {
@@ -3044,6 +3083,7 @@ mod tests {
         (31, 0xabaf2aedd828f72a),
         (32, 0xcdbb16c30e0a5fb3),
         (33, 0x8e3a32c6111e6321),
+        (34, 0x428c1adb031a939c),
     ];
     const PROFILE_SCHEMA_FINGERPRINTS: &[(i64, u64)] = &[
         (1, 0x10b8_b7a3_094f_23d7),
@@ -3088,6 +3128,32 @@ mod tests {
         (40, 0x7ff9aa66128d00ab),
         (41, 0x98234ca2f9d7e6bb),
     ];
+
+    #[test]
+    fn the_prism_queue_survives_its_new_kinds() {
+        let mut meta = Connection::open_in_memory().unwrap();
+        apply(&mut meta, &META[..33]).unwrap();
+        meta.execute(
+            "INSERT INTO prism_download_jobs VALUES ('1', 'p', 'media', 'https://e.com/',
+                 'a.mp4', 'C:/d', 'paused', 5, 9, 'youtube', NULL, 'T', 'm4a', NULL,
+                 '{}', 11, 12)",
+            [],
+        )
+        .unwrap();
+        apply(&mut meta, META).unwrap();
+        let row: (String, i64, Option<i64>, String, i64) = meta
+            .query_row(
+                "SELECT kind, bytes_done, total_bytes, checkpoint, updated_at
+                 FROM prism_download_jobs WHERE id = '1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("media".into(), 5, Some(9), "{}".into(), 12));
+        assert!(meta
+            .execute("UPDATE prism_download_jobs SET kind = 'torrent'", [])
+            .is_err());
+    }
 
     #[test]
     fn upgrades_drop_every_previous_extension_object_and_keep_user_data() {
