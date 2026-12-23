@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    prismPickerTab: () => Promise.resolve(true),
     airspaceCuts: () => Promise.resolve(null as never),
     prismToolsStatus: () => Promise.resolve(null as never),
     prismDownloadsList: native.list,

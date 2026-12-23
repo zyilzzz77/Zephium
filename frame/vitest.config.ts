@@ -94,6 +94,17 @@ export default defineConfig({
               new URL("../crates/zephium-engine/src/host/work_form_oracle.js", import.meta.url),
               "utf8",
             ),
+            scrollRestoreRuntime: readFileSync(
+              new URL("../crates/zephium-engine/src/host/scroll_restore.js", import.meta.url),
+              "utf8",
+            ),
+            discardSafetyRuntime:
+              /const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"([\s\S]*?)"#;/u.exec(
+                readFileSync(
+                  new URL("../crates/zephium-engine/src/host/scripts.rs", import.meta.url),
+                  "utf8",
+                ),
+              )?.[1] ?? "",
             mediaGrabberRuntime: readFileSync(
               new URL("../crates/zephium-engine/src/host/media_grabber_script.js", import.meta.url),
               "utf8",

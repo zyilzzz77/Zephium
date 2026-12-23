@@ -145,4 +145,61 @@ describe("autofill_script.js DOM detection & React-compatible fill", () => {
     expect(api.fill({ kind: "form", fieldId, value: "y" })).toBe("stale_target");
     form.remove();
   });
+
+  it("keeps no strong reference to a field the page removed", () => {
+    // A page app replaces its forms for hours; every Map entry holding an
+    // element would keep that whole detached form alive.
+    const held: unknown[] = [];
+    const set = Map.prototype.set;
+    Map.prototype.set = function (key, value) {
+      held.push(value);
+      return set.call(this, key, value);
+    };
+    try {
+      const api = installAutofillScript("__zephium_af_test_unit_3__");
+      const input = document.createElement("input");
+      input.type = "email";
+      input.name = "contact_email";
+      document.body.append(input);
+      input.focus();
+      const focus = (JSON.parse(api.drain()) as Array<Record<string, unknown>>).find(
+        (event) => event.kind === "focus",
+      );
+      expect(held.length).toBeGreaterThan(0);
+      expect(held.some((value) => value instanceof Element)).toBe(false);
+      // The field on the page still fills by its id.
+      expect(api.fill({ kind: "form", fieldId: focus?.fieldId, value: "me@example.test" })).toBe(
+        "filled",
+      );
+      input.remove();
+    } finally {
+      Map.prototype.set = set;
+    }
+  });
+
+  it("drops the ids of removed fields once another field is seen", () => {
+    const maps = new Set<Map<unknown, unknown>>();
+    const set = Map.prototype.set;
+    Map.prototype.set = function (key, value) {
+      if (value instanceof WeakRef) maps.add(this);
+      return set.call(this, key, value);
+    };
+    try {
+      const api = installAutofillScript("__zephium_af_test_unit_4__");
+      for (let at = 0; at < 5; at += 1) {
+        const input = document.createElement("input");
+        input.type = "email";
+        input.name = `contact_email_${at}`;
+        document.body.append(input);
+        input.focus();
+        api.drain();
+        input.remove();
+      }
+      // Earlier tests' scripts still listen on this page, each with its own map.
+      expect(maps.size).toBeGreaterThan(0);
+      expect([...maps].map((map) => map.size)).toEqual([...maps].map(() => 1));
+    } finally {
+      Map.prototype.set = set;
+    }
+  });
 });

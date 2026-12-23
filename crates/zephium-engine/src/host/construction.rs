@@ -2978,6 +2978,8 @@ impl EngineHost {
             audio_observer,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             _fullscreen_observer: fullscreen_observer,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            opened_by_page: native_popup,
             replay_safety,
             discard_probe_lease: std::cell::RefCell::new(None),
             #[cfg(target_os = "macos")]

@@ -500,7 +500,11 @@ pub(crate) fn install(
             prepared_discard_states: HashMap::new(),
             #[cfg(target_os = "macos")]
             restore_snapshots: HashMap::new(),
-            #[cfg(target_os = "macos")]
+            #[cfg(target_os = "windows")]
+            discarded_scrolls: HashMap::new(),
+            #[cfg(target_os = "windows")]
+            prepared_scrolls: HashMap::new(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             discarded_state_revision: 0,
             user_content,
             shortcuts: Arc::default(),

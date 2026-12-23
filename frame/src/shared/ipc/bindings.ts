@@ -789,6 +789,12 @@ export const commands = {
 	autofillFormEntryDelete: (id: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_form_entry_delete", { id, spaceId }),
 	autofillFormEntriesClear: (spaceId: string | null) => __TAURI_INVOKE<number>("autofill_form_entries_clear", { spaceId }),
 	autofillNeverSaveRemove: (origin: string, category: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_never_save_remove", { origin, category, spaceId }),
+	/**
+	 *  Tells the shell which tab the Quality Picker is open for, or none. That
+	 *  tab stays loaded: starting the download reads its Space's cookies through
+	 *  it. Not async, so an open and a close arrive in the order they happened.
+	 */
+	prismPickerTab: (tabId: string | null) => __TAURI_INVOKE<boolean>("prism_picker_tab", { tabId }),
 	prismDownloadsList: (spaceId: string | null) => __TAURI_INVOKE<{
 	space_id: string,
 	space_name: string,

@@ -412,6 +412,9 @@ pub enum Command {
     SetSystemAwake(bool),
     /// Native pressure notifications only; pages cannot choose resource policy.
     SetMemoryPressure(zephium_core::ports::engine::MemoryPressure),
+    /// The tab the Quality Picker is open for. Its page stays loaded: the
+    /// download reads the Space's cookies through it.
+    SetMediaPicker(Option<ItemId>),
     Focus(zephium_ipc::FocusControl),
     /// The running focus session reached its next change.
     FocusWake,

@@ -2734,7 +2734,7 @@ fn acknowledge_safe_discard(shell: &mut Shell, id: ItemId, probe: DiscardProbeId
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id,
         probe,
-        can_discard: true,
+        refusal: None,
     }));
     assert!(matches!(
         shell.residency.discard_probes.get(&id),

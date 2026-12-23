@@ -490,11 +490,14 @@ impl Shell {
             EngineEvent::FaviconImage { id, page_url, png } => {
                 self.favicon_image(id, &page_url, png);
             }
-            EngineEvent::DiscardSafety {
-                id,
-                probe,
-                can_discard,
-            } => self.on_discard_safety(id, probe, can_discard),
+            EngineEvent::DiscardSafety { id, probe, refusal } => {
+                self.on_discard_safety(id, probe, refusal)
+            }
+            EngineEvent::OpenerObserved { id, linked } => {
+                if let Some(opener) = self.native_openers.get_mut(&id) {
+                    opener.linked = linked;
+                }
+            }
             EngineEvent::ContentProtectionChanged {
                 id,
                 degraded,
@@ -884,6 +887,7 @@ impl Shell {
             | EngineEvent::FaviconCandidates { id, .. }
             | EngineEvent::FaviconImage { id, .. }
             | EngineEvent::DiscardSafety { id, .. }
+            | EngineEvent::OpenerObserved { id, .. }
             | EngineEvent::NavState { id, .. }
             | EngineEvent::NativeTabCloseRequested { id }
             | EngineEvent::MediaReturnRequested { id }

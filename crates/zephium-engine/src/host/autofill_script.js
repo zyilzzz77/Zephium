@@ -28,7 +28,11 @@
   const MAX_QUEUE = 16;
   const queue = [];
   const idMap = new WeakMap();
+  // Weak, so a form the page removed is not kept alive for as long as the page
+  // lives: apps replace their forms for hours without another document.
   const byId = new Map();
+  const NativeWeakRef = globalThis.WeakRef;
+  const derefWeak = NativeWeakRef.prototype.deref;
   let nextId = 1;
   let lastFocusedId = null;
   // True while a host-driven fill dispatches events, so the page's own input
@@ -128,9 +132,19 @@
     if (!id) {
       id = `f${nextId++}`;
       idMap.set(el, id);
-      byId.set(id, el);
+      for (const [known, ref] of byId) {
+        const field = apply(derefWeak, ref, []);
+        if (!field || !field.isConnected) byId.delete(known);
+      }
     }
+    // A field taken off the page and put back keeps its id.
+    if (!byId.has(id)) byId.set(id, new NativeWeakRef(el));
     return id;
+  }
+
+  function fieldById(id) {
+    const ref = byId.get(id);
+    return ref ? apply(derefWeak, ref, []) : undefined;
   }
 
   function containerOf(el) {
@@ -479,7 +493,7 @@
   function fill(payload) {
     if (!payload || typeof payload !== "object") return "rejected_field";
     // A named field must still be the one the user saw; never guess another.
-    const target = payload.fieldId ? byId.get(payload.fieldId) : document.activeElement;
+    const target = payload.fieldId ? fieldById(payload.fieldId) : document.activeElement;
     if (!(target instanceof HTMLInputElement) || !isVisibleInput(target)) return "stale_target";
     const result = fillTarget(target, payload);
     if (result === "filled") {

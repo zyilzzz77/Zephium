@@ -127,7 +127,7 @@ use zephium_core::ports::chrome::ChromeFrame;
 #[cfg(test)]
 use zephium_core::ports::engine::Engine;
 use zephium_core::ports::engine::{
-    ContentScope, DiscardProbeId, EngineEvent, NativeAction, NativeDispatch,
+    ContentScope, DiscardProbeId, DiscardRefusal, EngineEvent, NativeAction, NativeDispatch,
     NavigationPresentationId, Partition, ProfileDataErasureOutcome, StageMotion, ZoomRequestId,
 };
 #[cfg(test)]
@@ -233,6 +233,9 @@ fn trace_refusal(
 struct NativeOpener {
     source: ItemId,
     activate_when_presentable: bool,
+    /// The two pages can still reach each other, as a sign-in window and the
+    /// page waiting for it do. Assumed until the page says otherwise.
+    linked: bool,
 }
 
 pub struct Shell {
@@ -1607,6 +1610,7 @@ impl Shell {
             Command::SetAppActive(active) => self.set_app_active(active),
             Command::SetSystemAwake(awake) => self.set_system_awake(awake),
             Command::SetMemoryPressure(pressure) => self.on_memory_pressure(pressure),
+            Command::SetMediaPicker(tab) => self.set_media_picker(tab),
             Command::FocusWake => self.focus_wake(),
             Command::AudioWake => self.audio_wake(),
             Command::VisitTitlesWake => self.flush_visit_titles(),

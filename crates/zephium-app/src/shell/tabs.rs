@@ -988,6 +988,7 @@ impl Shell {
             NativeOpener {
                 source,
                 activate_when_presentable: foreground,
+                linked: true,
             },
         );
         let placement = Placement::Space {

@@ -233,6 +233,11 @@ impl EngineHost {
     }
 
     pub(crate) fn close(&mut self, id: ItemId) {
+        #[cfg(target_os = "windows")]
+        {
+            self.discarded_scrolls.remove(&id);
+            self.prepared_scrolls.remove(&id);
+        }
         #[cfg(target_os = "macos")]
         {
             self.discarded_states.remove(&id);
@@ -456,7 +461,11 @@ impl EngineHost {
             self.prepared_discard_states.clear();
         }
         #[cfg(target_os = "windows")]
-        self.shutdown_windows_extensions();
+        {
+            self.discarded_scrolls.clear();
+            self.prepared_scrolls.clear();
+            self.shutdown_windows_extensions();
+        }
         #[cfg(all(
             feature = "agentic-browser",
             any(target_os = "macos", target_os = "windows")

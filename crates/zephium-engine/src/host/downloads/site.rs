@@ -331,6 +331,14 @@ impl Downloads {
             .borrow_mut()
             .withdraw(profile, &id.to_string());
         self.changed(profile);
+        // A closed tab was kept only for this transfer. Asked of the host, so
+        // that a view never closes inside the call that answered its download.
+        #[cfg(target_os = "windows")]
+        super::super::dispatch::best_effort_with(|host| {
+            if let Some(downloads) = host.downloads.clone() {
+                downloads.release_retained_views();
+            }
+        });
     }
 
     /// The transfer stops waiting on its prompt; a prompt nothing waits on
@@ -493,5 +501,25 @@ mod tests {
         let windows = include_str!("platform_windows.rs");
         // The definition, and the one deferred call.
         assert_eq!(windows.matches("hand_to_prism(").count(), 2);
+    }
+
+    /// The closed tab was kept for a transfer that is gone, so its view goes
+    /// with it: after the transfer left the list the check reads, and never
+    /// inside the call that answers the download.
+    #[test]
+    fn a_withdrawn_transfer_releases_its_closed_tab_at_once() {
+        let source = include_str!("site.rs");
+        let withdraw = source
+            .split_once("fn withdraw_to_prism(")
+            .unwrap()
+            .1
+            .split_once("\n    }\n")
+            .unwrap()
+            .0;
+        let removed = withdraw.find("borrow_mut().remove(&id)").unwrap();
+        let dropped = withdraw.find("drop(transfer)").unwrap();
+        let queued = withdraw.find("best_effort_with(").unwrap();
+        let released = withdraw.find("release_retained_views()").unwrap();
+        assert!(removed < dropped && dropped < queued && queued < released);
     }
 }

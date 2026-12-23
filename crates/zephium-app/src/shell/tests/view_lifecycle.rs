@@ -17,7 +17,7 @@ fn final_discard_veto_preserves_view_and_replays_latest_foreground_navigation() 
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id: candidate,
         probe,
-        can_discard: true,
+        refusal: None,
     }));
     assert_eq!(shell.residency.resident_since[&candidate], resident);
     shell.handle(Command::Activate(candidate));
@@ -81,7 +81,7 @@ fn rejected_discard_admission_clears_closing_without_losing_residency() {
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id: candidate,
         probe,
-        can_discard: true,
+        refusal: None,
     }));
     assert!(shell.items.tab(candidate).unwrap().has_view());
     assert_eq!(shell.residency.resident_since[&candidate], resident);
@@ -107,7 +107,7 @@ fn explicit_close_during_final_discard_check_still_closes_and_forgets_native_sta
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id: candidate,
         probe,
-        can_discard: true,
+        refusal: None,
     }));
     let profile = shell.profile_of_item(candidate).unwrap();
     shell.handle(Command::Close(candidate));
@@ -144,7 +144,7 @@ fn renderer_death_supersedes_final_discard_and_cannot_strand_recovery() {
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id: candidate,
         probe,
-        can_discard: true,
+        refusal: None,
     }));
     shell.handle(Command::Activate(candidate));
     shell.handle(Command::Engine(EngineEvent::Crashed { id: candidate }));
@@ -188,7 +188,7 @@ fn disabling_sleep_cancels_a_pending_close_without_reloading_hidden_tabs() {
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id: candidate,
         probe,
-        can_discard: true,
+        refusal: None,
     }));
     shell.handle(Command::SetAppSetting {
         key: "performance.sleep".into(),
@@ -888,7 +888,7 @@ fn unsafe_page_is_exempt_from_budget_and_reprobe_is_cooled_down() {
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id,
         probe,
-        can_discard: false,
+        refusal: Some(DiscardRefusal::Form),
     }));
     shell.handle(Command::Tick);
 
@@ -1086,7 +1086,7 @@ fn foreground_capacity_waits_for_physical_close_and_replays_only_latest_intent()
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id: candidate,
         probe,
-        can_discard: true,
+        refusal: None,
     }));
     assert!(
         !shell.items.tab(excess).unwrap().has_view(),
@@ -1285,7 +1285,7 @@ fn awake_site_exceptions_cover_subdomains_and_disabling_sleep_cancels_probes() {
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id,
         probe,
-        can_discard: true,
+        refusal: None,
     }));
     assert!(shell.items.tab(candidate).unwrap().has_view());
 }
@@ -1362,7 +1362,7 @@ fn stale_or_navigation_cancelled_discard_probe_cannot_close_a_view() {
     shell.handle(Command::Engine(EngineEvent::DiscardSafety {
         id: candidate,
         probe: stale,
-        can_discard: true,
+        refusal: None,
     }));
     shell.handle(Command::Engine(EngineEvent::ViewDiscarded {
         id: candidate,
@@ -1941,4 +1941,216 @@ fn minimized_work_pane_keeps_the_presented_native_page_awake() {
         dormant.contains(&browse_tab.to_string()),
         "the covered Browse selection is a background page"
     );
+}
+
+fn open_from(shell: &mut Shell, source: ItemId, address: &str) -> ItemId {
+    let child = ItemId::generate();
+    shell.handle(Command::Engine(EngineEvent::NativeTabOpened {
+        id: source,
+        child,
+        foreground: false,
+        adoption: zephium_core::ports::engine::NativeTabAdoption::new(|_| {}),
+    }));
+    navigate_and_commit(shell, child, address);
+    shell.handle(Command::Engine(EngineEvent::LoadingChanged {
+        id: child,
+        loading: false,
+    }));
+    child
+}
+
+fn due_for_discard(shell: &mut Shell) {
+    shell.residency.warm_view_limit = 0;
+    idle_grace_passes(shell);
+    shell.residency.discard_protected_retry = std::time::Duration::ZERO;
+}
+
+fn refused(shell: &Shell, reason: DiscardRefusal) -> u64 {
+    shell.residency.discards.count(reason)
+}
+
+#[test]
+fn the_tab_of_an_open_quality_picker_is_never_discarded() {
+    let (mut shell, _engine, first) = four_tabs_first_left();
+    shell.handle(Command::SetMediaPicker(Some(first)));
+    due_for_discard(&mut shell);
+    // Not even when memory is about to run out.
+    shell.handle(Command::SetMemoryPressure(
+        zephium_core::ports::engine::MemoryPressure::Critical,
+    ));
+    shell.handle(Command::Tick);
+    assert!(!shell.residency.discard_probes.contains_key(&first));
+    assert_eq!(refused(&shell, DiscardRefusal::PickerOpen), 1);
+
+    shell.handle(Command::SetMediaPicker(None));
+    shell.residency.discard_probes.clear();
+    shell.handle(Command::Tick);
+    assert!(shell.residency.discard_probes.contains_key(&first));
+}
+
+#[test]
+fn opening_the_picker_stops_a_discard_already_under_way() {
+    let (mut shell, engine, first) = four_tabs_first_left();
+    idle_grace_passes(&mut shell);
+    shell.handle(Command::Tick);
+    let (candidate, probe) = first_probing_discard(&shell);
+    assert_eq!(candidate, first);
+    shell.handle(Command::Engine(EngineEvent::DiscardSafety {
+        id: first,
+        probe,
+        refusal: None,
+    }));
+    shell.handle(Command::SetMediaPicker(Some(first)));
+    assert!(engine
+        .calls()
+        .iter()
+        .any(|call| call.starts_with(&format!("cancel-discard {first} "))));
+}
+
+#[test]
+fn a_probe_that_ends_after_the_picker_opened_closes_nothing() {
+    let (mut shell, engine, first) = four_tabs_first_left();
+    idle_grace_passes(&mut shell);
+    shell.handle(Command::Tick);
+    let (candidate, probe) = first_probing_discard(&shell);
+    assert_eq!(candidate, first);
+    shell.residency.picker = Some(first);
+    shell.handle(Command::Engine(EngineEvent::DiscardSafety {
+        id: first,
+        probe,
+        refusal: None,
+    }));
+    assert!(!engine
+        .calls()
+        .iter()
+        .any(|call| call.starts_with(&format!("discard {first} "))));
+    assert!(shell.items.tab(first).unwrap().has_view());
+}
+
+#[test]
+fn a_pinned_tab_is_discarded_only_after_it_is_unpinned() {
+    let (mut shell, _engine, first) = four_tabs_first_left();
+    let Placement::Space { space, .. } = shell.items.get(first).unwrap().placement else {
+        panic!("a new tab lives in its space");
+    };
+    let sections = [
+        Placement::Space {
+            space,
+            section: SpaceSection::Pinned,
+        },
+        Placement::Favorites { space },
+    ];
+    due_for_discard(&mut shell);
+    for kept in sections {
+        shell.residency.discard_probes.clear();
+        shell.items.move_tab_to_root(first, kept, None);
+        shell.handle(Command::SetMemoryPressure(
+            zephium_core::ports::engine::MemoryPressure::Critical,
+        ));
+        shell.handle(Command::Tick);
+        assert!(!shell.residency.discard_probes.contains_key(&first));
+    }
+    assert_eq!(refused(&shell, DiscardRefusal::Pinned), 1);
+
+    shell.residency.discard_probes.clear();
+    let today = Placement::Space {
+        space,
+        section: SpaceSection::Today,
+    };
+    shell.items.move_tab_to_root(first, today, None);
+    shell.handle(Command::Tick);
+    assert!(shell.residency.discard_probes.contains_key(&first));
+}
+
+#[test]
+fn a_page_and_the_window_it_opened_stay_while_they_can_reach_each_other() {
+    let (mut shell, _engine, _) = four_tabs_first_left();
+    let source = shell.windows.focused().unwrap().active.unwrap();
+    let child = open_from(&mut shell, source, "signin.example");
+    shell.handle(Command::Open);
+    due_for_discard(&mut shell);
+    let probing = |shell: &mut Shell| {
+        shell.residency.discard_probes.clear();
+        // More pages than may be asked at once: ask until everyone was.
+        let mut asked = std::collections::HashSet::new();
+        for _ in 0..4 {
+            shell.handle(Command::Tick);
+            asked.extend(shell.residency.discard_probes.keys().copied());
+            for id in shell
+                .residency
+                .discard_probes
+                .drain()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+            {
+                shell.residency.discard_protected_until.insert(
+                    id,
+                    std::time::Instant::now() + std::time::Duration::from_secs(60),
+                );
+            }
+        }
+        shell.residency.discard_protected_until.clear();
+        asked
+    };
+    // Unknown counts as linked, and so does what the page confirms.
+    let asked = probing(&mut shell);
+    assert!(!asked.contains(&source) && !asked.contains(&child));
+    shell.handle(Command::Engine(EngineEvent::OpenerObserved {
+        id: child,
+        linked: true,
+    }));
+    let asked = probing(&mut shell);
+    assert!(!asked.contains(&source) && !asked.contains(&child));
+    assert_eq!(refused(&shell, DiscardRefusal::OpenerActive), 2);
+
+    // An ordinary link opens a page that has no opener: both are free.
+    shell.handle(Command::Engine(EngineEvent::OpenerObserved {
+        id: child,
+        linked: false,
+    }));
+    let asked = probing(&mut shell);
+    assert!(asked.contains(&source) && asked.contains(&child));
+}
+
+#[test]
+fn closing_the_opened_window_frees_the_page_that_opened_it() {
+    let (mut shell, _engine, _) = four_tabs_first_left();
+    let source = shell.windows.focused().unwrap().active.unwrap();
+    let child = open_from(&mut shell, source, "signin.example");
+    shell.handle(Command::Open);
+    due_for_discard(&mut shell);
+    assert_eq!(
+        shell.discard_guard(source),
+        Some(DiscardRefusal::OpenerActive)
+    );
+    shell.handle(Command::Close(child));
+    assert_eq!(shell.discard_guard(source), None);
+}
+
+#[test]
+fn refusals_are_counted_by_code_once_for_each_page() {
+    let (mut shell, _engine, first) = four_tabs_first_left();
+    due_for_discard(&mut shell);
+    for _ in 0..3 {
+        shell.residency.discard_probes.clear();
+        shell.handle(Command::Tick);
+        let Some(PendingDiscardProbe::Probing { probe, .. }) =
+            shell.residency.discard_probes.get(&first)
+        else {
+            panic!("the first page is asked again");
+        };
+        let probe = *probe;
+        shell.handle(Command::Engine(EngineEvent::DiscardSafety {
+            id: first,
+            probe,
+            refusal: Some(DiscardRefusal::History),
+        }));
+    }
+    let summary = shell.residency.discards.summary();
+    assert_eq!(summary, "discard: done=0 history=1");
+    let codes: std::collections::HashSet<_> = DiscardRefusal::ALL.map(DiscardRefusal::code).into();
+    assert_eq!(codes.len(), DiscardRefusal::ALL.len());
+    assert!(codes.iter().all(|code| code
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')));
 }

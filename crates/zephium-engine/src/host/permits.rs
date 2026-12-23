@@ -256,6 +256,9 @@ pub(super) fn queue_navigation_completion(
             if let Some((committed, url)) = queued_navigation.committed_snapshot() {
                 if committed == epoch {
                     host.count_site_load(id, &url);
+                    #[cfg(target_os = "windows")]
+                    host.restore_discarded_scroll(id, &url);
+                    host.observe_opener(id, &queued_permit, &queued_navigation, epoch);
                 }
             }
         }

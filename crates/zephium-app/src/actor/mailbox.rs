@@ -1340,6 +1340,7 @@ fn command_is_critical(command: &Command) -> bool {
             | Command::SetChromeModal(false)
             | Command::BlockerReady(_)
             | Command::SetMemoryPressure(_)
+            | Command::SetMediaPicker(_)
             | Command::SidebarResizeGuide(None)
             | Command::BlockerStoreReady(_)
             | Command::ProfileDeletionReady(_)
@@ -1353,6 +1354,7 @@ fn command_is_critical(command: &Command) -> bool {
             | Command::Engine(
                 EngineEvent::NativeTabCloseRequested { .. }
                     | EngineEvent::NativeTabOpened { .. }
+                    | EngineEvent::OpenerObserved { .. }
                     | EngineEvent::LinkedDownloadStarted { .. }
                     | EngineEvent::UrlChanged { .. }
                     | EngineEvent::PresentationPending { .. }

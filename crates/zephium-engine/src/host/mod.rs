@@ -217,6 +217,9 @@ struct ObservedView {
     insecure_autofill: Cell<Option<crate::navigation_epoch::NavigationEpoch>>,
     // The media watch's generation, and whether it is running.
     media_watch: Cell<(u64, bool)>,
+    /// Another page opened this one, and may still be its opener.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    opened_by_page: bool,
     replay_safety: Rc<discard::ReplaySafety>,
     discard_probe_lease: std::cell::RefCell<Option<discard::ProbeLease>>,
     #[cfg(target_os = "macos")]
@@ -665,7 +668,11 @@ pub(crate) struct EngineHost {
     discarded_states: HashMap<ItemId, discard::DiscardedState>,
     #[cfg(target_os = "macos")]
     prepared_discard_states: HashMap<ItemId, discard::DiscardedState>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "windows")]
+    discarded_scrolls: HashMap<ItemId, discard::DiscardedScroll>,
+    #[cfg(target_os = "windows")]
+    prepared_scrolls: HashMap<ItemId, discard::DiscardedScroll>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     discarded_state_revision: u64,
     // A restored tab's last frame and the URL it shows, awaiting that
     // document's first commit. A redirect elsewhere discards it unseen.

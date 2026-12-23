@@ -1183,6 +1183,26 @@ fn allowed(caller: &WebviewWindow, command: &str) -> bool {
 
 // ── Commands ────────────────────────────────────────────────────────────
 
+/// Tells the shell which tab the Quality Picker is open for, or none. That
+/// tab stays loaded: starting the download reads its Space's cookies through
+/// it. Not async, so an open and a close arrive in the order they happened.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn prism_picker_tab(caller: WebviewWindow, tab_id: Option<String>) -> bool {
+    if !allowed(&caller, "prism_picker_tab") {
+        return false;
+    }
+    let tab = match tab_id.as_deref().map(ItemId::parse) {
+        Some(None) => return false,
+        Some(tab) => tab,
+        None => None,
+    };
+    caller
+        .app_handle()
+        .try_state::<Handle>()
+        .is_some_and(|shell| shell.dispatch(zephium_app::Command::SetMediaPicker(tab)))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
 pub(crate) struct PrismSpaceView {
     pub space_id: String,

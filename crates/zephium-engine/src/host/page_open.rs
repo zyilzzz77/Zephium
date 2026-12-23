@@ -87,6 +87,8 @@ impl EngineHost {
             if self.emit_navigation_observation(id, &permit, &navigation, epoch) {
                 if finished {
                     self.complete_title_attribution(id, &permit, &navigation, epoch);
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    self.observe_opener(id, &permit, &navigation, epoch);
                 }
                 self.emit_navigation_ready(id, &permit, &navigation, epoch);
             }

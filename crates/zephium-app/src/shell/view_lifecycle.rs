@@ -227,6 +227,9 @@ pub(super) struct ResidencyState {
     pub(super) discard_protected_until: std::collections::HashMap<ItemId, std::time::Instant>,
     /// While a warm spare may be waiting, the last browsing activity.
     pub(super) spare_activity: Option<std::time::Instant>,
+    /// The tab the Quality Picker is open for.
+    pub(super) picker: Option<ItemId>,
+    pub(super) discards: DiscardTally,
 }
 
 impl Default for ResidencyState {
@@ -267,6 +270,8 @@ impl Default for ResidencyState {
             discard_probes: std::collections::HashMap::new(),
             discard_protected_until: std::collections::HashMap::new(),
             spare_activity: None,
+            picker: None,
+            discards: DiscardTally::default(),
         }
     }
 }
@@ -343,6 +348,47 @@ impl ResidencyState {
                 self.discard_idle_min.min(WARNING_IDLE_GRACE)
             }
         }
+    }
+}
+
+/// How often pages were let go or kept, and why, since the browser started.
+/// Counts and fixed codes only: never which page.
+#[derive(Default)]
+pub(super) struct DiscardTally {
+    pub(super) done: u64,
+    refused: std::collections::HashMap<DiscardRefusal, u64>,
+    /// Each page's last reason, so one page kept for hours counts once.
+    last: std::collections::HashMap<ItemId, DiscardRefusal>,
+}
+
+impl DiscardTally {
+    pub(super) fn count(&self, reason: DiscardRefusal) -> u64 {
+        self.refused.get(&reason).copied().unwrap_or(0)
+    }
+
+    fn refuse(&mut self, id: ItemId, reason: DiscardRefusal) {
+        if self.last.insert(id, reason) == Some(reason) {
+            return;
+        }
+        let count = self.refused.entry(reason).or_default();
+        *count = count.saturating_add(1);
+        diagnostic!("{}", self.summary());
+    }
+
+    fn discarded(&mut self) {
+        self.done = self.done.saturating_add(1);
+        diagnostic!("{}", self.summary());
+    }
+
+    pub(super) fn summary(&self) -> String {
+        let mut line = format!("discard: done={}", self.done);
+        for reason in DiscardRefusal::ALL {
+            let count = self.count(reason);
+            if count > 0 {
+                line.push_str(&format!(" {}={count}", reason.code()));
+            }
+        }
+        line
     }
 }
 
@@ -925,6 +971,7 @@ impl Shell {
         // A suspended page is a candidate like any other once its discard
         // grace has passed: suspension saves CPU, only a discard frees its
         // memory. The probe below resumes it first, one wake per discard.
+        let mut kept = Vec::new();
         let mut candidates: Vec<ItemId> = self
             .items
             .view_ids()
@@ -942,9 +989,19 @@ impl Shell {
                     && self.items.tab(*id).is_some_and(|tab| {
                         tab.has_view() && !tab.loading && tab.url.is_some()
                     })
-                    && self.wants_discard(*id, live_count, &warm)
+                    && self.discard_due(*id, live_count, &warm)
+            })
+            .filter(|id| match self.discard_guard(*id) {
+                Some(reason) => {
+                    kept.push((*id, reason));
+                    false
+                }
+                None => true,
             })
             .collect();
+        for (id, reason) in kept {
+            self.residency.discards.refuse(id, reason);
+        }
         if urgent {
             // Memory is needed now: free the most with the fewest reloads.
             candidates.sort_by_key(|id| {
@@ -1060,9 +1117,55 @@ impl Shell {
     /// OS killing renderers outright, may still discard. A page that keeps
     /// running is not asked: the probe would refuse it, and over and over.
     fn wants_discard(&self, id: ItemId, live_count: usize, warm: &Warmth) -> bool {
-        if self.site_kept_awake(id, false) || self.keeps_running(id) {
-            return false;
+        self.discard_guard(id).is_none() && self.discard_due(id, live_count, warm)
+    }
+
+    /// What keeps a page loaded however long it was idle and however little
+    /// memory is left.
+    pub(super) fn discard_guard(&self, id: ItemId) -> Option<DiscardRefusal> {
+        if self.residency.picker == Some(id) {
+            Some(DiscardRefusal::PickerOpen)
+        } else if self.is_pinned(id) {
+            Some(DiscardRefusal::Pinned)
+        } else if self.has_live_opener_relation(id) {
+            Some(DiscardRefusal::OpenerActive)
+        } else if self.site_kept_awake(id, false) {
+            Some(DiscardRefusal::KeptAwake)
+        } else if self.keeps_running(id) {
+            Some(DiscardRefusal::Running)
+        } else {
+            None
         }
+    }
+
+    /// Pinned tabs and Essentials: what the person chose to keep.
+    fn is_pinned(&self, id: ItemId) -> bool {
+        self.items.get(id).is_some_and(|item| {
+            matches!(
+                item.placement,
+                Placement::Favorites { .. }
+                    | Placement::Space {
+                        section: SpaceSection::Pinned,
+                        ..
+                    }
+            )
+        })
+    }
+
+    /// Whether the page is one side of a pair that can still reach each other,
+    /// as a sign-in window and the page waiting for it do. Losing either view
+    /// would end the sign-in without a word.
+    fn has_live_opener_relation(&self, id: ItemId) -> bool {
+        let live = |id| self.items.tab(id).is_some_and(TabState::has_view);
+        self.native_openers.iter().any(|(child, opener)| {
+            opener.linked
+                && (*child == id || opener.source == id)
+                && live(*child)
+                && live(opener.source)
+        })
+    }
+
+    fn discard_due(&self, id: ItemId, live_count: usize, warm: &Warmth) -> bool {
         if self.discard_is_urgent(live_count) {
             return true;
         }
@@ -1174,6 +1277,7 @@ impl Shell {
         );
         if exact {
             self.residency.discard_probes.remove(&id);
+            self.residency.discards.refuse(id, DiscardRefusal::TimedOut);
             self.protect_discard_candidate(id);
             self.maintain_views();
         }
@@ -1183,7 +1287,7 @@ impl Shell {
         &mut self,
         id: ItemId,
         probe: DiscardProbeId,
-        can_discard: bool,
+        refusal: Option<DiscardRefusal>,
     ) {
         let Some(PendingDiscardProbe::Probing {
             probe: pending,
@@ -1199,12 +1303,13 @@ impl Shell {
         if let Some(queue) = &self.self_queue {
             queue.cancel_discard_probe(id);
         }
-        if !can_discard
-            || deadline <= std::time::Instant::now()
-            || !self.candidate_is_still_discardable(id, &committed_url)
-        {
+        let refusal = refusal.or_else(|| {
+            (deadline <= std::time::Instant::now()).then_some(DiscardRefusal::TimedOut)
+        });
+        if refusal.is_some() || !self.candidate_is_still_discardable(id, &committed_url) {
             self.residency.discard_probes.remove(&id);
-            if !can_discard || deadline <= std::time::Instant::now() {
+            if let Some(reason) = refusal {
+                self.residency.discards.refuse(id, reason);
                 self.protect_discard_candidate(id);
             }
             self.maintain_views();
@@ -1251,6 +1356,12 @@ impl Shell {
             return;
         }
         self.residency.discard_probes.remove(&id);
+        if !recreate {
+            // Otherwise the person came back to the page, which refused nothing.
+            self.residency
+                .discards
+                .refuse(id, DiscardRefusal::FinalCheck);
+        }
         self.protect_discard_candidate(id);
         let effects = if let Some(input) = deferred_navigation {
             self.items.navigate(id, &input)
@@ -1289,6 +1400,7 @@ impl Shell {
         self.zoom.pending.remove(&id);
         self.cancel_pending_presentation(id);
         self.residency.discard_probes.remove(&id);
+        self.residency.discards.discarded();
         self.record_view_retirement(id);
         if !self.items.mark_view_discarded(id) {
             return;
@@ -1388,7 +1500,22 @@ impl Shell {
         self.residency.resident_since.remove(&id);
         self.residency.inactive_since.remove(&id);
         self.residency.suspend_refused.remove(&id);
+        self.residency.discards.last.remove(&id);
+        // A page loaded again has no opener, and nothing it opened has it.
+        for (child, opener) in &mut self.native_openers {
+            if *child == id || opener.source == id {
+                opener.linked = false;
+            }
+        }
         self.forget_view_protection(id);
+    }
+
+    pub(super) fn set_media_picker(&mut self, tab: Option<ItemId>) {
+        self.residency.picker = tab;
+        if let Some(id) = tab {
+            // A page already on its way out stays, or comes back.
+            self.cancel_discard_probe(id);
+        }
     }
 
     fn record_inactive_leaves(

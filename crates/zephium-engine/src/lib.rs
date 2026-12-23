@@ -1327,6 +1327,7 @@ impl RetirementGate {
             | event @ EngineEvent::FaviconCandidates { id, .. }
             | event @ EngineEvent::FaviconImage { id, .. }
             | event @ EngineEvent::DiscardSafety { id, .. }
+            | event @ EngineEvent::OpenerObserved { id, .. }
             | event @ EngineEvent::NavState { id, .. }
             | event @ EngineEvent::HistoryEntries { id, .. }
             | event @ EngineEvent::NativeTabCloseRequested { id }
@@ -5303,7 +5304,7 @@ mod tests {
             EngineEvent::DiscardSafety {
                 id,
                 probe: DiscardProbeId(9),
-                can_discard: true,
+                refusal: None,
             },
             EngineEvent::ViewDiscarded {
                 id,

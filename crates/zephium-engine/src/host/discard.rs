@@ -1,6 +1,6 @@
 use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
 use zephium_core::ids::{ItemId, ProfileId};
-use zephium_core::ports::engine::{DiscardProbeId, EngineEvent};
+use zephium_core::ports::engine::{DiscardProbeId, DiscardRefusal, EngineEvent};
 
 use super::dispatch::with_discard_observation;
 #[cfg(target_os = "windows")]
@@ -117,9 +117,22 @@ pub(super) struct WindowsFinalDiscard {
     done: std::sync::Mutex<Option<FinalDiscardDone>>,
 }
 
+/// Where a discarded page was scrolled to. Volatile, used once, and only for
+/// the same address in the same profile.
+#[cfg(target_os = "windows")]
+pub(super) struct DiscardedScroll {
+    partition: zephium_core::ports::engine::Partition,
+    url: String,
+    position: ScrollPosition,
+}
+
 #[cfg(target_os = "windows")]
 impl WindowsFinalDiscard {
-    fn finish(self: &std::sync::Arc<Self>, host: &mut EngineHost, allowed: bool) {
+    fn finish(
+        self: &std::sync::Arc<Self>,
+        host: &mut EngineHost,
+        report: Result<ScrollPosition, DiscardRefusal>,
+    ) {
         let Some(done) = self.done.lock().unwrap_or_else(|p| p.into_inner()).take() else {
             return;
         };
@@ -133,7 +146,8 @@ impl WindowsFinalDiscard {
             })
             .and_then(|view| view.discard_deadline.take());
         drop(timer);
-        let allowed = allowed
+        let position = report.ok();
+        let allowed = position.is_some()
             && std::time::Instant::now() < self.deadline
             && host.views.get(&self.id).is_some_and(|view| {
                 discard_probe_identity_matches(
@@ -146,10 +160,13 @@ impl WindowsFinalDiscard {
                     .navigation
                     .matches_committed_snapshot(self.epoch, &self.url)
             })
-            && host.windows_replay_allows(self.id, &self.url)
+            && host.windows_replay_refusal(self.id, &self.url).is_none()
             && host.native_owned_state_allows_discard(self.id)
-            && host.windows_audio_idle(self.id);
+            && host.windows_audio_idle(self.id)
+            && position.is_some_and(|position| host.prepare_discarded_scroll(self, position));
         done(host, allowed);
+        // Only a physical close keeps the position, as with macOS history.
+        host.prepared_scrolls.remove(&self.id);
         if let Some(view) = host.views.get_mut(&self.id) {
             if view
                 .windows_final_discard
@@ -255,10 +272,10 @@ fn suspend_result_matches(current: Option<&EventPermit>, requested: &EventPermit
 #[cfg(target_os = "windows")]
 fn queue_windows_final(
     state: std::sync::Arc<WindowsFinalDiscard>,
-    allowed: bool,
+    report: Result<ScrollPosition, DiscardRefusal>,
     failure: std::sync::Arc<dyn Fn(&'static str) + Send + Sync>,
 ) {
-    if !super::dispatch::with_discard_terminal(state.id, move |host| state.finish(host, allowed)) {
+    if !super::dispatch::with_discard_terminal(state.id, move |host| state.finish(host, report)) {
         super::dispatch::seal_ingress();
         failure("final discard terminal completion was not admitted");
     }
@@ -271,10 +288,87 @@ fn renderer_report_allows_discard(result: &str) -> bool {
     matches!(result, "1" | "1025")
 }
 
+/// Names what a renderer report refused for. Never an approval: anything the
+/// exact check above did not accept is refused, known or not.
+fn renderer_refusal(result: &str) -> DiscardRefusal {
+    let Ok(mask) = result.parse::<u32>() else {
+        return DiscardRefusal::Unreadable;
+    };
+    for (bit, reason) in [
+        (64, DiscardRefusal::Capture),
+        (16 | 32, DiscardRefusal::Media),
+        (4, DiscardRefusal::Form),
+        (8, DiscardRefusal::Editing),
+        (2, DiscardRefusal::BeforeUnload),
+        (128, DiscardRefusal::FrameInput),
+        (2048, DiscardRefusal::Editing),
+        (256, DiscardRefusal::Unreadable),
+        (4096, DiscardRefusal::History),
+        (8192, DiscardRefusal::Scroll),
+        (512, DiscardRefusal::RecentActivity),
+    ] {
+        if mask & bit != 0 {
+            return reason;
+        }
+    }
+    if mask & 1 == 0 {
+        DiscardRefusal::Loading
+    } else {
+        DiscardRefusal::Unreadable
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ScrollPosition {
+    left: i32,
+    top: i32,
+}
+
+/// Reads a Windows page's own report: safe where it stands at the top, or safe
+/// with the exact position to return to. The page's script writes the text, so
+/// only its one exact shape is taken.
+#[cfg(any(target_os = "windows", test))]
+fn windows_report(result: &str, url: &str) -> Result<ScrollPosition, DiscardRefusal> {
+    const MAX_SCROLL: i32 = 100_000_000;
+    if renderer_report_allows_discard(result) {
+        return Ok(ScrollPosition::default());
+    }
+    let Some(text) = result
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .filter(|text| text.len() <= 32)
+    else {
+        return Err(renderer_refusal(result));
+    };
+    let axis = |text: &str| {
+        text.parse::<i32>().ok().filter(|value| {
+            // The one spelling a number has: no plus sign, no leading zeros.
+            (-MAX_SCROLL..=MAX_SCROLL).contains(value) && value.to_string() == text
+        })
+    };
+    let mut parts = text.split(':');
+    let position = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(mask), Some(left), Some(top), None) if renderer_report_allows_discard(mask) => {
+            axis(left)
+                .zip(axis(top))
+                .map(|(left, top)| ScrollPosition { left, top })
+        }
+        _ => None,
+    }
+    .ok_or(DiscardRefusal::Unreadable)?;
+    // Loading an address with a fragment scrolls by itself, and the position
+    // would then look like the person's own scrolling.
+    if position != ScrollPosition::default() && url.contains('#') {
+        return Err(DiscardRefusal::Scroll);
+    }
+    Ok(position)
+}
+
 /// The renderer's verdict on one probe of the current document.
 #[derive(Clone, Copy)]
 struct RendererReport {
-    safe: bool,
+    refusal: Option<DiscardRefusal>,
     // Any native playback is muted media the renderer fully accounted for.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     playback_explained: bool,
@@ -323,7 +417,7 @@ impl EngineHost {
                 return;
             };
             if view.windows_final_discard.is_some()
-                || !self.windows_replay_allows(id, &url)
+                || self.windows_replay_refusal(id, &url).is_some()
                 || !self.native_owned_state_allows_discard(id)
             {
                 done(self, false);
@@ -340,7 +434,7 @@ impl EngineHost {
                 done: std::sync::Mutex::new(Some(done)),
             });
             let Some(view) = self.views.get_mut(&id) else {
-                state.finish(self, false);
+                state.finish(self, Err(DiscardRefusal::FinalCheck));
                 return;
             };
             view.windows_final_discard = Some(state.clone());
@@ -350,11 +444,11 @@ impl EngineHost {
                 std::time::Duration::from_secs(2),
                 move || {
                     if let Some(state) = weak.upgrade() {
-                        queue_windows_final(state, false, failure);
+                        queue_windows_final(state, Err(DiscardRefusal::TimedOut), failure);
                     }
                 },
             ) else {
-                state.finish(self, false);
+                state.finish(self, Err(DiscardRefusal::FinalCheck));
                 return;
             };
             let current = self.views.get_mut(&id).filter(|view| {
@@ -373,7 +467,7 @@ impl EngineHost {
                 view.discard_deadline = Some(timer);
             } else {
                 drop(timer);
-                state.finish(self, false);
+                state.finish(self, Err(DiscardRefusal::FinalCheck));
                 return;
             }
             let script = self.windows_top_script(id);
@@ -382,17 +476,14 @@ impl EngineHost {
             let started = self.views.get(&id).is_some_and(|view| {
                 view.evaluate_script_with_callback(script, move |result| {
                     if let Some(state) = weak.upgrade() {
-                        queue_windows_final(
-                            state,
-                            renderer_report_allows_discard(&result),
-                            failure.clone(),
-                        );
+                        let report = windows_report(&result, &state.url);
+                        queue_windows_final(state, report, failure.clone());
                     }
                 })
                 .is_ok()
             });
             if !started {
-                state.finish(self, false);
+                state.finish(self, Err(DiscardRefusal::Unreadable));
             }
         }
         #[cfg(target_os = "macos")]
@@ -633,12 +724,110 @@ impl EngineHost {
         true
     }
 
+    /// Keeps where the page was scrolled to, or refuses its discard. A page at
+    /// the top has nothing to keep.
+    #[cfg(target_os = "windows")]
+    fn prepare_discarded_scroll(
+        &mut self,
+        state: &WindowsFinalDiscard,
+        position: ScrollPosition,
+    ) -> bool {
+        if position == ScrollPosition::default() {
+            return true;
+        }
+        let Some(partition) = self.partitions.get(&state.id).copied() else {
+            return false;
+        };
+        if self.discarded_scrolls.len() + self.prepared_scrolls.len()
+            >= zephium_core::session::MAX_SESSION_ITEMS
+        {
+            return false;
+        }
+        self.prepared_scrolls.insert(
+            state.id,
+            DiscardedScroll {
+                partition,
+                url: state.url.clone(),
+                position,
+            },
+        );
+        true
+    }
+
+    /// The first page a discarded tab loads again returns to its position; any
+    /// other address, or a second load, starts where it starts.
+    #[cfg(target_os = "windows")]
+    pub(super) fn restore_discarded_scroll(&mut self, id: ItemId, url: &str) {
+        if url == "about:blank" {
+            return;
+        }
+        let Some(saved) = self.discarded_scrolls.remove(&id) else {
+            return;
+        };
+        if self.partitions.get(&id) != Some(&saved.partition) || saved.url != url {
+            return;
+        }
+        if let Some(view) = self.views.get(&id) {
+            let ScrollPosition { left, top } = saved.position;
+            let _ = view.evaluate_script(&super::scripts::scroll_restore_script(left, top));
+        }
+    }
+
+    /// Tells the shell whether a page another page opened can still reach it.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(super) fn observe_opener(
+        &self,
+        id: ItemId,
+        permit: &EventPermit,
+        navigation: &NavigationEpochTracker,
+        epoch: NavigationEpoch,
+    ) {
+        let Some(view) = self.views.get(&id).filter(|view| {
+            view.opened_by_page
+                && discard_probe_identity_matches(
+                    &view.event_permit,
+                    &view.navigation,
+                    permit,
+                    navigation,
+                    epoch,
+                )
+        }) else {
+            return;
+        };
+        let (permit, navigation, sink) = (permit.clone(), navigation.clone(), self.sink.clone());
+        let _ =
+            view.evaluate_script_with_callback(super::scripts::OPENER_QUERY_JS, move |result| {
+                if navigation.is_current(epoch) {
+                    // Only an exact "no" frees the pages; silence keeps them.
+                    permit.emit(
+                        &sink,
+                        EngineEvent::OpenerObserved {
+                            id,
+                            linked: result != "false",
+                        },
+                    );
+                }
+            });
+    }
+
     pub(crate) fn close_for_discard(&mut self, id: ItemId) {
         #[cfg(target_os = "macos")]
         let prepared = self.prepared_discard_states.remove(&id);
-        #[cfg(target_os = "macos")]
+        #[cfg(target_os = "windows")]
+        let scroll = self.prepared_scrolls.remove(&id);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let revision = self.discarded_state_revision;
         self.close(id);
+        #[cfg(target_os = "windows")]
+        if let Some(scroll) = scroll {
+            if self.discarded_state_revision == revision
+                && !self
+                    .erasure_tombstones
+                    .contains(&scroll.partition.profile())
+            {
+                self.discarded_scrolls.insert(id, scroll);
+            }
+        }
         #[cfg(target_os = "macos")]
         if let Some(state) = prepared {
             if self.discarded_state_revision == revision
@@ -663,6 +852,17 @@ impl EngineHost {
                     witness.taint();
                 }
             }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if item.is_none() {
+                self.discarded_state_revision = self.discarded_state_revision.saturating_add(1);
+            }
+            let retain = |id: &ItemId, scroll: &mut DiscardedScroll| {
+                scroll.partition.profile() != profile || item.is_some_and(|item| item != *id)
+            };
+            self.discarded_scrolls.retain(retain);
+            self.prepared_scrolls.retain(retain);
         }
         #[cfg(target_os = "macos")]
         {
@@ -787,18 +987,19 @@ impl EngineHost {
     }
 
     #[cfg(target_os = "windows")]
-    fn windows_replay_allows(&self, id: ItemId, url: &str) -> bool {
-        self.views.get(&id).is_some_and(|view| {
+    fn windows_replay_refusal(&self, id: ItemId, url: &str) -> Option<DiscardRefusal> {
+        let Some(view) = self.views.get(&id) else {
+            return Some(DiscardRefusal::Unreadable);
+        };
+        let Some(witness) = view.request_witness.as_ref().filter(|witness| {
             view.replay_safety.engine_get
                 && !view.replay_safety.unsafe_history.get()
-                && view.request_witness.as_ref().is_some_and(|witness| {
-                    witness.allows_replay(url)
-                        && crate::platform::imp::discard_history_allows(
-                            view,
-                            witness.has_owned_blank_bootstrap(),
-                        )
-                })
-        })
+                && witness.allows_replay(url)
+        }) else {
+            return Some(DiscardRefusal::Replay);
+        };
+        (!crate::platform::imp::discard_history_allows(view, witness.has_owned_blank_bootstrap()))
+            .then_some(DiscardRefusal::History)
     }
 
     #[cfg(target_os = "windows")]
@@ -939,7 +1140,7 @@ impl EngineHost {
                     EngineEvent::DiscardSafety {
                         id,
                         probe,
-                        can_discard: false,
+                        refusal: Some(DiscardRefusal::TimedOut),
                     },
                 );
                 return;
@@ -951,21 +1152,28 @@ impl EngineHost {
                 EngineEvent::DiscardSafety {
                     id,
                     probe,
-                    can_discard: false,
+                    refusal: Some(DiscardRefusal::Unreadable),
                 },
             );
             return;
         }
         #[cfg(target_os = "windows")]
-        if !self.windows_replay_allows(id, &view.navigation.committed_snapshot().unwrap().1)
-            || !self.native_owned_state_allows_discard(id)
+        if let Some(refusal) = view
+            .navigation
+            .committed_snapshot()
+            .map_or(Some(DiscardRefusal::Loading), |(_, url)| {
+                self.windows_replay_refusal(id, &url)
+            })
+            .or_else(|| {
+                (!self.native_owned_state_allows_discard(id)).then_some(DiscardRefusal::NativeBusy)
+            })
         {
             view.event_permit.emit(
                 &self.sink,
                 EngineEvent::DiscardSafety {
                     id,
                     probe,
-                    can_discard: false,
+                    refusal: Some(refusal),
                 },
             );
             return;
@@ -977,7 +1185,7 @@ impl EngineHost {
                 EngineEvent::DiscardSafety {
                     id,
                     probe,
-                    can_discard: false,
+                    refusal: Some(DiscardRefusal::NativeBusy),
                 },
             );
             return;
@@ -997,7 +1205,14 @@ impl EngineHost {
             if !queued_navigation.is_current(epoch) {
                 return;
             }
-            let renderer_safe = renderer_report_allows_discard(&result);
+            #[cfg(target_os = "windows")]
+            let refusal = match queued_navigation.committed_snapshot() {
+                Some((_, url)) => windows_report(&result, &url).err(),
+                None => Some(DiscardRefusal::Loading),
+            };
+            #[cfg(not(target_os = "windows"))]
+            let refusal =
+                (!renderer_report_allows_discard(&result)).then(|| renderer_refusal(&result));
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if matches!(result.as_str(), "513" | "1537") {
                 let completion_permit = queued_permit.clone();
@@ -1014,7 +1229,7 @@ impl EngineHost {
                 return;
             }
             let report = RendererReport {
-                safe: renderer_safe,
+                refusal,
                 #[cfg(target_os = "macos")]
                 playback_explained: renderer_report_explains_playback(&result),
                 #[cfg(not(target_os = "macos"))]
@@ -1044,7 +1259,6 @@ impl EngineHost {
         epoch: NavigationEpoch,
         report: RendererReport,
     ) {
-        let renderer_safe = report.safe;
         let Some(view) = self.views.get(&id) else {
             return;
         };
@@ -1058,14 +1272,14 @@ impl EngineHost {
             return;
         }
 
-        if !renderer_safe {
+        if let Some(refusal) = report.refusal {
             self.settle_discard_probe(id, probe, epoch);
             permit.emit(
                 &self.sink,
                 EngineEvent::DiscardSafety {
                     id,
                     probe,
-                    can_discard: false,
+                    refusal: Some(refusal),
                 },
             );
             return;
@@ -1112,7 +1326,7 @@ impl EngineHost {
                 EngineEvent::DiscardSafety {
                     id,
                     probe,
-                    can_discard: false,
+                    refusal: Some(DiscardRefusal::Unreadable),
                 },
             );
         }
@@ -1206,7 +1420,7 @@ impl EngineHost {
             .filter(|state| state.probe == probe)
             .cloned();
         if let Some(state) = state {
-            state.finish(self, false);
+            state.finish(self, Err(DiscardRefusal::FinalCheck));
         }
         if let Some(view) = self.views.get(&id) {
             let matched = {
@@ -1281,13 +1495,16 @@ impl EngineHost {
         // retain their WKDownload/delegate independently of this view. Pending
         // destination decisions remain view-bound and are revoked on teardown.
         // Windows/Linux continue denying downloads at their native boundary.
+        let refusal = if !native_allows {
+            Some(DiscardRefusal::NativeAudio)
+        } else if !self.settle_discard_probe(id, probe, epoch) {
+            Some(DiscardRefusal::TimedOut)
+        } else {
+            None
+        };
         permit.emit(
             &self.sink,
-            EngineEvent::DiscardSafety {
-                id,
-                probe,
-                can_discard: native_allows && self.settle_discard_probe(id, probe, epoch),
-            },
+            EngineEvent::DiscardSafety { id, probe, refusal },
         );
     }
 
@@ -1912,6 +2129,119 @@ mod tests {
         }
         assert!(DISCARD_SAFETY_QUERY_JS.contains("return 256"));
         assert!(!DISCARD_SAFETY_QUERY_JS.contains("return {"));
+    }
+
+    #[test]
+    fn a_windows_report_is_the_top_or_one_exact_position() {
+        let page = "https://example.com/article";
+        let at = |left, top| Ok(ScrollPosition { left, top });
+        assert_eq!(windows_report("1", page), at(0, 0));
+        assert_eq!(windows_report("1025", page), at(0, 0));
+        assert_eq!(windows_report("\"1:0:3400\"", page), at(0, 3400));
+        assert_eq!(windows_report("\"1025:-12:7\"", page), at(-12, 7));
+        for malformed in [
+            "\"\"",
+            "\"1\"",
+            "\"1:0\"",
+            "\"1:0:\"",
+            "\"1:0:1:2\"",
+            "\"1:0:1.5\"",
+            "\"1:0:+5\"",
+            "\"1:0:007\"",
+            "\"1:0:-0\"",
+            "\"1:0:NaN\"",
+            "\"1:0:1e9\"",
+            "\"1:0:100000001\"",
+            "\"1:0:99999999999999\"",
+            "\"5:0:3400\"",
+            "\"1:0:3400",
+            "\"1:0:3400;alert(1)\"",
+            "null",
+            "{}",
+            "",
+        ] {
+            assert_eq!(
+                windows_report(malformed, page),
+                Err(DiscardRefusal::Unreadable),
+                "{malformed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_position_with_a_fragment_refuses_and_the_top_does_not() {
+        let page = "https://example.com/docs#install";
+        assert_eq!(
+            windows_report("\"1:0:900\"", page),
+            Err(DiscardRefusal::Scroll)
+        );
+        assert!(windows_report("1", page).is_ok());
+    }
+
+    #[test]
+    fn a_protected_page_is_refused_by_name_wherever_it_is_scrolled() {
+        for (mask, reason) in [
+            (1 | 4, DiscardRefusal::Form),
+            (1 | 8, DiscardRefusal::Editing),
+            (1 | 2048, DiscardRefusal::Editing),
+            (1 | 2, DiscardRefusal::BeforeUnload),
+            (1 | 16, DiscardRefusal::Media),
+            (1 | 32, DiscardRefusal::Media),
+            (1 | 64 | 16, DiscardRefusal::Capture),
+            (1 | 128, DiscardRefusal::FrameInput),
+            (1 | 512, DiscardRefusal::RecentActivity),
+            (1 | 256, DiscardRefusal::Unreadable),
+            (1 | 4096, DiscardRefusal::History),
+            (1025 | 4096, DiscardRefusal::History),
+            (1 | 8192, DiscardRefusal::Scroll),
+            (0, DiscardRefusal::Loading),
+        ] {
+            assert_eq!(
+                windows_report(&mask.to_string(), "https://example.com/"),
+                Err(reason),
+                "{mask}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_restore_script_carries_two_numbers_and_nothing_of_the_page() {
+        let script = super::super::scripts::scroll_restore_script(-3, 3400);
+        assert!(script.contains("const left = -3;"));
+        assert!(script.contains("const top = 3400;"));
+        assert!(!script.contains("__ZEPHIUM"));
+    }
+
+    /// The physical close alone keeps a position, erasure drops it, and one
+    /// load uses it up.
+    #[test]
+    fn a_kept_position_lives_from_the_close_to_one_load() {
+        let source = include_str!("discard.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        let body = |name: &str| {
+            source
+                .split_once(&format!("fn {name}("))
+                .unwrap()
+                .1
+                .split_once("\n    }\n")
+                .unwrap()
+                .0
+        };
+        let restore = body("restore_discarded_scroll");
+        assert!(
+            restore.find("discarded_scrolls.remove(&id)").unwrap()
+                < restore.find("saved.url != url").unwrap()
+        );
+        assert!(body("forget_discarded_state").contains("self.discarded_scrolls.retain(retain)"));
+        let close = body("close_for_discard");
+        assert!(
+            close.find("self.close(id)").unwrap()
+                < close.find("self.discarded_scrolls.insert").unwrap()
+        );
+        assert!(close.contains("erasure_tombstones"));
+        assert_eq!(source.matches("self.discarded_scrolls.insert(").count(), 1);
     }
 
     #[test]

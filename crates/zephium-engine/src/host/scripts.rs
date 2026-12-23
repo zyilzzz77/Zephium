@@ -50,6 +50,8 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
   var shadowRootSet = new WeakSet();
   var apply = Reflect.apply;
   var construct = Reflect.construct;
+  var round = Math.round;
+  var MAX_SCROLL = 100000000;
   var weakSetAdd = WeakSet.prototype.add;
   var weakSetHas = WeakSet.prototype.has;
   var arrayPush = Array.prototype.push;
@@ -515,10 +517,19 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       var mask = report();
       if ((mask & ~1024) !== 1) return mask;
       try {
-        var scroller = callGetter(scrollingElement, document);
-        if (!scroller || callGetter(scrollLeft, scroller) !== 0 || callGetter(scrollTop, scroller) !== 0) return 256;
+        // Back and Forward cannot be rebuilt: 4096 refuses whatever else holds.
         var length = callGetter(historyLength, history);
-        return length === 1 || (allowBootstrap === true && length === 2) ? mask : 256;
+        if (length !== 1 && !(allowBootstrap === true && length === 2)) return mask | 4096;
+        // A scrolled page is safe only with an exact position to return to;
+        // 8192 refuses one that could not be read.
+        var scroller = callGetter(scrollingElement, document);
+        if (!scroller) return mask | 8192;
+        var left = callGetter(scrollLeft, scroller), top = callGetter(scrollTop, scroller);
+        if (left === 0 && top === 0) return mask;
+        if (typeof left !== 'number' || typeof top !== 'number' ||
+            !(left >= -MAX_SCROLL && left <= MAX_SCROLL && top >= -MAX_SCROLL && top <= MAX_SCROLL)) return mask | 8192;
+        // `+ 0` folds a rounded negative zero into zero.
+        return mask + ':' + (round(left) + 0) + ':' + (round(top) + 0);
       } catch (_) { return 256; }
     }, writable:false, configurable:false});
     Object.freeze(report);
@@ -546,6 +557,20 @@ pub(super) const DISCARD_TOP_QUERY_JS: &str =
 #[cfg(target_os = "windows")]
 pub(super) const DISCARD_BOOTSTRAP_TOP_QUERY_JS: &str =
     "(()=>{try{return globalThis.__zephium_discard_safety_v1__.top(true)}catch(_){return 256}})()";
+
+/// Whether a page another page opened still has its opener. Read in the page,
+/// so a page that shadows the name only keeps itself and its opener loaded.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) const OPENER_QUERY_JS: &str =
+    "(()=>{try{return globalThis.opener!==null}catch(_){return true}})()";
+
+/// Returns a reloaded page to where its discarded view was scrolled.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn scroll_restore_script(left: i32, top: i32) -> String {
+    include_str!("scroll_restore.js")
+        .replace("/*__ZEPHIUM_SCROLL_X__*/ null", &left.to_string())
+        .replace("/*__ZEPHIUM_SCROLL_Y__*/ null", &top.to_string())
+}
 
 // Suspension keeps every byte of page state, so only audible or capturing
 // work vetoes it; readiness, edits and uncertainty matter only to discard.

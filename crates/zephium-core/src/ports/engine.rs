@@ -1600,6 +1600,95 @@ pub enum MediaAction {
     PictureInPicture,
 }
 
+/// Why a page kept its native view. A closed set of codes, so what is counted
+/// and written down can never name a page, an address or a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DiscardRefusal {
+    /// The Quality Picker is open for the tab; its download reads cookies there.
+    PickerOpen,
+    Pinned,
+    /// The tab opened a page that can still reach it, or was opened by one.
+    OpenerActive,
+    /// The person keeps this site awake.
+    KeptAwake,
+    /// Sound, capture or picture in picture the browser itself sees.
+    Running,
+    /// Back or Forward would lose its entries.
+    History,
+    /// The document cannot be asked for again, as the result of a POST.
+    Replay,
+    /// Browser-owned work: a download, a prompt, an element picker.
+    NativeBusy,
+    Loading,
+    Form,
+    BeforeUnload,
+    Editing,
+    Media,
+    Capture,
+    FrameInput,
+    RecentActivity,
+    /// The position could not be read, or could not be returned to.
+    Scroll,
+    /// The page could not be inspected in full.
+    Unreadable,
+    NativeAudio,
+    TimedOut,
+    /// Safe when first asked, no longer so right before closing.
+    FinalCheck,
+}
+
+impl DiscardRefusal {
+    pub const ALL: [Self; 21] = [
+        Self::PickerOpen,
+        Self::Pinned,
+        Self::OpenerActive,
+        Self::KeptAwake,
+        Self::Running,
+        Self::History,
+        Self::Replay,
+        Self::NativeBusy,
+        Self::Loading,
+        Self::Form,
+        Self::BeforeUnload,
+        Self::Editing,
+        Self::Media,
+        Self::Capture,
+        Self::FrameInput,
+        Self::RecentActivity,
+        Self::Scroll,
+        Self::Unreadable,
+        Self::NativeAudio,
+        Self::TimedOut,
+        Self::FinalCheck,
+    ];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::PickerOpen => "picker_open",
+            Self::Pinned => "pinned",
+            Self::OpenerActive => "opener_active",
+            Self::KeptAwake => "kept_awake",
+            Self::Running => "running",
+            Self::History => "history",
+            Self::Replay => "replay",
+            Self::NativeBusy => "native_busy",
+            Self::Loading => "loading",
+            Self::Form => "form",
+            Self::BeforeUnload => "before_unload",
+            Self::Editing => "editing",
+            Self::Media => "media",
+            Self::Capture => "capture",
+            Self::FrameInput => "frame_input",
+            Self::RecentActivity => "recent_activity",
+            Self::Scroll => "scroll",
+            Self::Unreadable => "unreadable",
+            Self::NativeAudio => "native_audio",
+            Self::TimedOut => "timed_out",
+            Self::FinalCheck => "final_check",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
     /// A native browser environment reported that a newer runtime is
@@ -1876,14 +1965,20 @@ pub enum EngineEvent {
         page_url: String,
         rgba: Vec<u8>,
     },
-    /// Positive results have already passed exact native-view generation,
+    /// No refusal is a positive result. Those have already passed exact native-view generation,
     /// navigation-epoch, fixed-schema DOM-state, and (where available)
     /// native audio-state checks. The shell still owns the final visibility
     /// and idle/budget revalidation.
     DiscardSafety {
         id: ItemId,
         probe: DiscardProbeId,
-        can_discard: bool,
+        refusal: Option<DiscardRefusal>,
+    },
+    /// Whether a page another page opened can still reach its opener, as of
+    /// the document it has just finished loading.
+    OpenerObserved {
+        id: ItemId,
+        linked: bool,
     },
     ViewDiscarded {
         id: ItemId,

@@ -56,6 +56,10 @@ let notice = $state<{
   jobId: string | null;
 } | null>(null);
 
+/** The tabs each Space last showed, to tell a closed tab from one in a Space
+ *  that is not shown. */
+const spaceTabs: Record<string, readonly string[] | undefined> = {};
+
 let stops: Array<() => void> = [];
 let initialized = false;
 
@@ -148,6 +152,17 @@ function listen<T>(
   });
 }
 
+/** Native keeps the picker's tab loaded: a download reads its Space's cookies
+ *  through it. */
+function reportPicker() {
+  void commands.prismPickerTab(picker?.tabId ?? null).catch(() => false);
+}
+
+function showPicker(next: typeof picker) {
+  picker = next;
+  reportPicker();
+}
+
 function applyStart(result: PrismStartResult): boolean {
   if (result.kind === "started") {
     jobs[result.job.id] = result.job;
@@ -183,6 +198,7 @@ export const prism = {
   init() {
     if (initialized) return;
     initialized = true;
+    reportPicker();
     listen(events.prismJobChanged, ({ job }) => {
       if (spaceProfile !== null && job.storage_profile === spaceProfile) jobs[job.id] = job;
     });
@@ -197,7 +213,7 @@ export const prism = {
       else delete detected[tab_id];
     });
     listen(events.prismPickerRequested, ({ tab_id, media, lookup }) => {
-      picker = { tabId: tab_id, media, lookup: lookup ?? null };
+      showPicker({ tabId: tab_id, media, lookup: lookup ?? null });
     });
     listen(events.prismNotice, (payload) => {
       notice = {
@@ -206,6 +222,16 @@ export const prism = {
         jobId: payload.job_id,
       };
     });
+  },
+
+  /** Forgets what closed tabs showed. Only the shown Space's tabs are known,
+   *  so a tab of another Space is judged once that Space is back. */
+  followTabs(space: string | null | undefined, open: readonly string[]) {
+    if (!space) return;
+    for (const id of spaceTabs[space] ?? []) {
+      if (!open.includes(id)) delete detected[id];
+    }
+    spaceTabs[space] = open;
   },
 
   dispose() {
@@ -458,10 +484,10 @@ export const prism = {
     tabId: string | null,
     lookup: AudioLookupView | null = null,
   ) {
-    picker = { tabId, media, lookup };
+    showPicker({ tabId, media, lookup });
   },
   closePicker() {
-    picker = null;
+    if (picker !== null) showPicker(null);
   },
   dismissNotice() {
     notice = null;

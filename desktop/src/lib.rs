@@ -2275,6 +2275,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             autofill::autofill_form_entry_delete,
             autofill::autofill_form_entries_clear,
             autofill::autofill_never_save_remove,
+            prism_downloads::prism_picker_tab,
             prism_downloads::prism_downloads_list,
             prism_downloads::prism_download_start,
             prism_downloads::prism_download_action,

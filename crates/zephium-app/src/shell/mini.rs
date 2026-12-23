@@ -182,6 +182,7 @@ impl Shell {
             NativeOpener {
                 source,
                 activate_when_presentable: foreground,
+                linked: true,
             },
         );
     }
@@ -214,6 +215,7 @@ impl Shell {
             NativeOpener {
                 source,
                 activate_when_presentable: false,
+                linked: true,
             },
         );
         self.commit(Vec::new());

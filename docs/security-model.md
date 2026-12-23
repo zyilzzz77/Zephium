@@ -1068,19 +1068,27 @@ release enablement still requires the platform and lifecycle evidence described
 below.
 
 Logical content views have a warm set and two watermarks. The most recently used hidden
-pages (four by default, two to save memory, ten to keep tabs ready) stay resident; every
+pages (two by default and to save memory, ten to keep tabs ready) stay resident; every
 older hidden page becomes a discard candidate after the chosen idle grace, whatever the
 tab count. Above the pressure watermark of 24, under critical OS memory pressure, or while
 a foreground page waits for a slot, the least recently used eligible page is probed
 without waiting. A system memory warning shortens the grace to two minutes. Kept-awake
-sites never sleep, and with sleeping off only critical pressure discards. The absolute
+sites never sleep, and with sleeping off only critical pressure discards. Never discarded,
+under any pressure, are pinned tabs and Essentials, the tab an open Quality Picker reads
+its Space's cookies through, and a page and the window it opened while that window still
+has its opener (unknown counts as yes). Refusals are counted by fixed codes, without a
+title, an address or a cookie. The absolute
 application admission ceiling is 64 live views, a backstop rather than a memory budget:
 a foreground create waits briefly for a verified close, and an unsafe page is never
 force-discarded to make room. A discard probe protects only state a reload would lose: a
 page that is itself a POST result, audible media, capture, a child frame the user has
 focused, and, once the user has entered input or drawn in that document, dirty forms,
 edited rich text, beforeunload handlers, and any inspection that could not prove those
-clean. The
+clean. Windows also refuses any page with Back or Forward entries, which it cannot rebuild.
+A scrolled Windows page is discarded only when its exact position was read, and never when
+its address has a fragment; the position stays in memory, for the same profile and address,
+until one load uses it or browsing data is erased. That load retries for at most three
+seconds and stops at the person's first input or any scrolling not its own. The
 engine independently caps native resources at 75 (83 with agentic contexts, plus nine
 extension pages on Windows) while counting live views, a warm
 spare, in-construction reservations, and WebView2 cleanup debt that may still own a

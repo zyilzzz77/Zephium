@@ -20,6 +20,12 @@
     void tabs.activeSpaceId();
     void prism.load();
   });
+  $effect(() => {
+    prism.followTabs(
+      tabs.activeSpaceId(),
+      tabs.tabs().map((tab) => tab.id),
+    );
+  });
   onDestroy(() => prism.dispose());
 
   let notice = $derived(prism.notice());

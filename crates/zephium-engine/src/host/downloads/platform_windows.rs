@@ -1185,10 +1185,7 @@ impl Downloads {
             let mut removed = Vec::new();
             let mut index = 0;
             while index < retained.len() {
-                if active
-                    .iter()
-                    .any(|permit| permit.same_generation(&retained[index].event_permit))
-                {
+                if retained_for_transfer(&active, &retained[index].event_permit) {
                     index += 1;
                 } else {
                     removed.push(retained.swap_remove(index));
@@ -1255,6 +1252,11 @@ impl Downloads {
             self.persist(id);
         }
     }
+}
+
+/// Whether a closed tab's view must stay: a transfer of its own still writes.
+fn retained_for_transfer(active: &[EventPermit], view: &EventPermit) -> bool {
+    active.iter().any(|permit| permit.same_generation(view))
 }
 
 /// Cancels WebView2's transfer and hands the download to Prism, reading the
@@ -1377,6 +1379,23 @@ pub(in crate::host) fn cookie_header(list: &ICoreWebView2CookieList) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_tab_stays_only_for_a_transfer_of_its_own() {
+        let bound = || {
+            EventPermit::bound(&std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                true,
+            )))
+        };
+        let (closed, other) = (bound(), bound());
+        assert!(retained_for_transfer(
+            &[other.clone(), closed.clone()],
+            &closed
+        ));
+        // Its own went to Prism; another tab's download does not hold it.
+        assert!(!retained_for_transfer(&[other], &closed));
+        assert!(!retained_for_transfer(&[], &closed));
+    }
 
     #[test]
     fn shell_parses_canonical_downloads_with_unicode_and_spaces() {
