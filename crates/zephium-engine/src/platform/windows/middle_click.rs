@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetForegroundWindow, IsChild, WindowFromPoint, GA_ROOT, RI_MOUSE_BUTTON_4_DOWN,
     RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN,
@@ -11,6 +12,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const MAX_AGE: Duration = Duration::from_millis(250);
+/// How long the download an Alt click starts may take to be heard of: the
+/// site answers first.
+const ALT_CLICK_AGE: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy)]
 struct Click {
@@ -23,6 +27,8 @@ struct Click {
 thread_local! {
     static OWNER: Cell<Option<HWND>> = const { Cell::new(None) };
     static CLICK: Cell<Option<Click>> = const { Cell::new(None) };
+    /// The window a click held with Alt landed on, and when.
+    static ALT_CLICK: Cell<Option<(HWND, Instant)>> = const { Cell::new(None) };
 }
 
 /// Observe the foreground browser window from its UI thread. Child keyboard
@@ -40,6 +46,15 @@ pub fn record_middle_click(buttons: u16, position: POINT, shift: bool, age: Dura
     let Some(owner) = OWNER.get() else {
         return;
     };
+    if u32::from(buttons) & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
+        // SAFETY: as below, and a plain read of the keyboard's state.
+        let target = unsafe {
+            let alt = GetAsyncKeyState(i32::from(VK_MENU.0)) < 0;
+            let target = WindowFromPoint(position);
+            eligible_target(owner, target, GetAncestor(target, GA_ROOT)).filter(|_| alt)
+        };
+        ALT_CLICK.set(target.map(|target| (target, Instant::now())));
+    }
     capture_message(buttons, position, shift, age, |position| {
         // SAFETY: native window queries on this UI thread using the message's
         // cursor position, even if the physical cursor has since moved.
@@ -123,6 +138,26 @@ pub(crate) fn foreground(opener: HWND, clicked: bool, fallback: bool) -> bool {
         }
         owner == root && belongs_to(opener, target)
     })
+}
+
+/// Whether the middle button was pressed over `opener` a moment ago.
+pub(crate) fn pending(opener: HWND) -> bool {
+    CLICK.get().is_some_and(|click| {
+        fresh(click.created, Instant::now()) && belongs_to(opener, click.target)
+    })
+}
+
+/// Whether the last click, made with Alt held, was on `page`. It answers for
+/// one download only.
+pub(crate) fn take_alt_click(page: HWND) -> bool {
+    let Some((target, at)) = ALT_CLICK.get() else {
+        return false;
+    };
+    if !belongs_to(page, target) {
+        return false;
+    }
+    ALT_CLICK.set(None);
+    at.elapsed() < ALT_CLICK_AGE
 }
 
 pub(crate) fn forget_view(opener: HWND) {

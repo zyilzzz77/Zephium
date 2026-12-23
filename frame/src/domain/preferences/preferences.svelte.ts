@@ -87,6 +87,9 @@ const defaults = {
   "clipboard.enabled": "false",
   "clipboard.record-source": "true",
   "clipboard.expire": "never",
+  "screenshot.auto-save": "true",
+  "screenshot.auto-copy": "true",
+  "peek.trigger": "shift",
 } as const;
 export type PreferenceKey = keyof typeof defaults;
 // WebKitGTK admits 32 requests per context; lazy modules must not lose that race.

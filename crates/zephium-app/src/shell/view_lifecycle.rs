@@ -770,6 +770,7 @@ impl Shell {
     pub(super) fn maintain_views(&mut self) -> bool {
         self.expire_tab_preview(std::time::Instant::now());
         self.prune_mini_windows();
+        self.settle_peek();
         self.crash
             .crashes
             .retain(|id, _| self.items.tab(*id).is_some());

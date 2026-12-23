@@ -1483,6 +1483,13 @@ impl EngineHost {
                 let url = super::popup_sites::new_window_target(url);
                 let clicked = popup_policy.clicked(features.user_initiated);
                 #[cfg(target_os = "windows")]
+                let peek = super::peek::shift_click(
+                    clicked,
+                    super::peek::Held::now(),
+                    popup_policy.middle_clicked(),
+                    features.size.is_some(),
+                );
+                #[cfg(target_os = "windows")]
                 if permit.active_token().is_some() {
                     // Settle the hint even if admission or a reentrant host
                     // borrow later refuses the request.
@@ -1501,6 +1508,33 @@ impl EngineHost {
                     && popup_app_link(&url, true, zephium_core::navigation::AppLinkSource::Unknown)
                 {
                     return wry::NewWindowResponse::Deny;
+                }
+                #[cfg(target_os = "windows")]
+                if features.user_initiated {
+                    // A preview's own links stay in it, whatever they ask for;
+                    // only a pop-up of its own size needs its opener.
+                    let within = features.size.is_none() && super::peek::page_floats(source.get());
+                    let committed = tracker.committed_snapshot().map(|(_, url)| url);
+                    let target = (within || peek)
+                        .then(|| super::peek::target(&url, committed.as_deref()))
+                        .flatten();
+                    if let Some(url) = target {
+                        permit.emit(
+                            &popup_sink,
+                            if within {
+                                EngineEvent::NewWindowRequested {
+                                    id: source.get(),
+                                    url,
+                                }
+                            } else {
+                                EngineEvent::LinkPeekRequested {
+                                    id: source.get(),
+                                    url,
+                                }
+                            },
+                        );
+                        return wry::NewWindowResponse::Deny;
+                    }
                 }
                 // Bound script-triggered bursts without delaying ordinary rapid
                 // modifier-clicks. Physical controllers have a separate cap.
@@ -1662,6 +1696,8 @@ impl EngineHost {
                 let menu_navigation = navigation.clone();
                 let menu_presentation = presentation_permit.clone();
                 let menu_save = resource_save.clone();
+                let menu_item = id.clone();
+                let menu_sink = self.sink.clone();
                 builder = builder.with_native_context_menu_handler(move |controller, args| {
                     let admitted = super::page_open::filter_windows_context_menu(
                         &menu_permit,
@@ -1671,6 +1707,20 @@ impl EngineHost {
                         args,
                     );
                     menu_save.menu(&menu_navigation, args, admitted);
+                    if admitted && !super::peek::page_floats(menu_item.get()) {
+                        let (permit, sink) = (menu_permit.clone(), menu_sink.clone());
+                        let id = menu_item.get();
+                        let committed = menu_navigation.committed_snapshot().map(|(_, url)| url);
+                        // Without the offer the menu is as it always was.
+                        let _ = super::peek::offer_in_menu(
+                            controller,
+                            args,
+                            committed.as_deref(),
+                            move |url| {
+                                permit.emit(&sink, EngineEvent::LinkPeekRequested { id, url });
+                            },
+                        );
+                    }
                     admitted
                 });
             }
@@ -1699,6 +1749,19 @@ impl EngineHost {
                 builder = builder
                     .with_download_policy(DownloadPolicy::UseHandlers)
                     .with_native_download_handler(move |controller, event| {
+                        let peek = super::peek::alt_clicked_link(controller, event, || {
+                            download_navigation.committed_snapshot().map(|(_, url)| url)
+                        });
+                        if let Some(url) = peek {
+                            download_permit.emit(
+                                &download_sink,
+                                EngineEvent::LinkPeekRequested {
+                                    id: download_item.get(),
+                                    url,
+                                },
+                            );
+                            return;
+                        }
                         if let Some(manager) = downloads.upgrade() {
                             let initial = initial_download.replace(false)
                                 && std::time::Instant::now() <= initial_download_deadline;

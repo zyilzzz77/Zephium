@@ -71,6 +71,9 @@ impl Shell {
         let tab = window
             .active
             .filter(|id| own_page.is_none() && self.item_in_focused_scope(*id));
+        let preview = self.peek_page().filter(|_| tab.is_some());
+        let beneath = tab.filter(|_| preview.is_some());
+        let tab = preview.or(tab);
         let page = tab.filter(|_| !private_shown).and_then(|id| {
             let state = self.items.tab(id)?;
             if state.content != zephium_core::item::TabContent::Web {
@@ -89,6 +92,7 @@ impl Shell {
             private_shown,
             private_recent: private_shown || self.private_just_left(),
             tab,
+            beneath,
             page,
             own_page: own_page.and_then(|page| page.command_id().strip_prefix("browser.")),
         })

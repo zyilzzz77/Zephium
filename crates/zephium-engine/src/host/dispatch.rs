@@ -523,6 +523,8 @@ pub(crate) fn install(
             stages: HashMap::new(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             window_parents: HashMap::new(),
+            #[cfg(target_os = "windows")]
+            floating: Default::default(),
             native_terminal_failure,
             #[cfg(not(target_os = "windows"))]
             shutdown_completion: None,
@@ -652,6 +654,19 @@ pub(super) fn try_open_native_tab(
             return wry::NewWindowResponse::Deny;
         };
         host.open_native_tab(source, permit, activity, url, features, clicked)
+    })
+}
+
+/// Reads one fact of the host from inside a page's callback. None while the
+/// host is busy, sealed or gone.
+#[cfg(target_os = "windows")]
+pub(super) fn ask<T>(read: impl FnOnce(&EngineHost) -> T) -> Option<T> {
+    if HOST_SEALED.with(Cell::get) || HOST_INSTALLING.with(Cell::get) {
+        return None;
+    }
+    HOST.with(|slot| {
+        let slot = slot.try_borrow().ok()?;
+        slot.as_ref().map(read)
     })
 }
 

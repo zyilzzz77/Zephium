@@ -1042,6 +1042,15 @@ impl PresentationChrome for ChromeAdapter {
     ) -> ChromePresentationDispatch {
         crate::mini::apply_presentation(self.window.app_handle(), window, presentation, done)
     }
+
+    fn apply_peek_presentation(
+        &self,
+        window: u64,
+        presentation: ChromePresentation,
+        done: ChromePresentationCallback,
+    ) -> ChromePresentationDispatch {
+        crate::mini::verify_presentation(&self.window, window, presentation, done)
+    }
 }
 
 pub fn content_size(_window: &WebviewWindow) -> Option<Size> {

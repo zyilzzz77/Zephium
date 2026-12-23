@@ -43,6 +43,7 @@ mod audio;
 pub use audio::{install_audio_observer, AudioObserver};
 mod automatic_pip;
 mod page_script;
+pub(crate) mod page_shot;
 pub(crate) use page_script::{
     call as protocol_call, evaluate_isolated, evaluate_passively, IsolatedScript,
 };
@@ -90,6 +91,8 @@ pub(crate) use page_memory::{main_frame_id, sample_renderers};
 mod semantic_screenshot;
 mod stage;
 pub(crate) use stage::effective_scale;
+#[cfg(test)]
+pub(crate) use stage::scale_of as stage_scale;
 pub use stage::{
     chrome_text_scale, forget_window_caption_offset, set_chrome_text_scale, set_reduce_motion,
     set_window_caption_offset, IndicatorCut,
@@ -2252,6 +2255,15 @@ pub fn install_accelerators(
             Shortcut::match_windows(&shortcuts, key, ctrl, shift, alt)
                 .map(|shortcut| shortcut.id.clone())
         };
+        // Escape closes a link preview, wherever in it the caret is.
+        let hit = hit.or_else(|| {
+            (key == u32::from(VK_ESCAPE.0)
+                && !ctrl
+                && !shift
+                && !alt
+                && crate::host::peek::page_floats(item()))
+            .then(|| crate::PEEK_CLOSE_COMMAND.to_owned())
+        });
         if let Some(command) = hit {
             unsafe { args.SetHandled(true)? };
             sink(EngineEvent::ShortcutPressed {

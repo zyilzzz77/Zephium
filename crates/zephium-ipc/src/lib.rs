@@ -1376,6 +1376,32 @@ pub struct MiniView {
     pub pinned: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PeekRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Where a link preview lies, in the interface's pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PeekLayoutView {
+    /// The pages it lies over.
+    pub area: PeekRect,
+    pub card: PeekRect,
+    /// The page itself, which the chrome leaves free.
+    pub page: PeekRect,
+}
+
+/// A link preview: a mini window's page over the main window's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PeekView {
+    pub mini: MiniView,
+    /// None while something of the browser's own covers the pages.
+    pub layout: Option<PeekLayoutView>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MiniSpaceView {
     pub id: String,
@@ -1916,6 +1942,8 @@ pub enum Projection {
     MiniOpened(MiniOpenedView),
     Mini(MiniView),
     MiniClosed(MiniClosedView),
+    /// The link preview over the pages, or that there is none any more.
+    Peek(Option<PeekView>),
     /// Links another application handed over opened as tabs, so the main
     /// window comes forward. A link that opened a mini window does not.
     ExternalTabsOpened,

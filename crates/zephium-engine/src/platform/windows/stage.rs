@@ -214,6 +214,11 @@ struct State {
     /// The card on its way in or out, and the timer that steps the cut.
     card_motion: Option<CardMotion>,
     card_tick: Option<super::ContentPolicyTimeout>,
+    /// A link preview: its page lies over the other stages of the window and
+    /// leaves the chrome's cut to them.
+    floating: bool,
+    /// A preview over these pages moved, so the chrome is cut afresh.
+    recut: bool,
     /// The active leaf in `tree` chosen by the shell for focus handoff.
     active: Option<ItemId>,
     pending_page_focus: Option<FocusHandoff>,
@@ -609,6 +614,8 @@ impl Stage {
             indicator_cuts: AirspaceCuts::default(),
             card_motion: None,
             card_tick: None,
+            floating: false,
+            recut: false,
             active: None,
             pending_page_focus: None,
         }));
@@ -618,6 +625,19 @@ impl Stage {
                 .push((parent.0 as isize, Rc::downgrade(&state)))
         });
         Self { state }
+    }
+
+    /// Makes this the stage of a link preview, over the window's other pages.
+    pub fn float(&self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            state.floating = true;
+        }
+    }
+
+    /// Lets the pages beneath a preview have the chrome's cut to themselves
+    /// again, once the preview is gone.
+    pub fn settle_pages_beneath(&self) {
+        settle_card(&self.state);
     }
 
     /// One native pass for frame, tree and visibility; `None` region hides
@@ -957,6 +977,9 @@ impl Stage {
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return;
         };
+        if state.floating {
+            return;
+        }
         let cleaned: Vec<IndicatorCut> = cuts
             .into_iter()
             .filter(|cut| {
@@ -1370,7 +1393,7 @@ pub(crate) fn effective_scale(dpi: u32, text_scale: f64) -> f64 {
     (f64::from(dpi) / 96.0).max(0.5) * text_scale
 }
 
-fn scale_of(hwnd: HWND) -> f64 {
+pub(crate) fn scale_of(hwnd: HWND) -> f64 {
     effective_scale(unsafe { GetDpiForWindow(hwnd) }, chrome_text_scale())
 }
 
@@ -1606,7 +1629,7 @@ struct NativePlacement {
     rect: Option<PhysicalRect>,
     show: bool,
     radius: i32,
-    fullscreen: bool,
+    on_top: bool,
     screen_origin: Option<(i32, i32)>,
     applied: AppliedPlacement,
     delta: PlacementDelta,
@@ -2063,15 +2086,10 @@ fn sync(state: &Rc<RefCell<State>>) {
                     && view.presentation_permit.load(Ordering::Acquire);
                 let applied = view.applied.get();
                 let fullscreen = fullscreen == Some(id);
+                let on_top = fullscreen || state.floating;
                 let radius = if fullscreen { 0 } else { radius };
-                let mut delta = placement_delta(
-                    applied,
-                    show,
-                    rect,
-                    radius,
-                    fullscreen,
-                    parent_screen_origin,
-                );
+                let mut delta =
+                    placement_delta(applied, show, rect, radius, on_top, parent_screen_origin);
                 // WebView2 is told where it sits once the journey is over,
                 // not on every step of it.
                 if sliding {
@@ -2090,7 +2108,7 @@ fn sync(state: &Rc<RefCell<State>>) {
                     rect,
                     show,
                     radius,
-                    fullscreen,
+                    on_top,
                     screen_origin: parent_screen_origin,
                     applied,
                     delta,
@@ -2157,8 +2175,35 @@ fn sync(state: &Rc<RefCell<State>>) {
 /// Keeps the chrome over the pages, cut to the hidden sidebar's card, with
 /// the card's shadow on the pages, for as long as the card is out; and puts
 /// it back as it was when it is not. A fullscreen page stays above all.
+///
+/// The chrome has one cut, which the pages beneath a preview own. A preview
+/// that moved has them cut it afresh, around where it lies now.
 fn settle_card(state: &Rc<RefCell<State>>) {
-    let (parent, card, cuts, chrome, clip, pages, away, moving) = {
+    let floating = state
+        .try_borrow()
+        .ok()
+        .and_then(|state| state.floating.then_some(state.parent));
+    if let Some(parent) = floating {
+        let beneath = CAPTION_STAGES.with(|stages| {
+            stages
+                .borrow()
+                .iter()
+                .filter(|(owner, _)| *owner == parent.0 as isize)
+                .filter_map(|(_, stage)| stage.upgrade())
+                .collect::<Vec<_>>()
+        });
+        for stage in beneath {
+            let recut = stage.try_borrow_mut().is_ok_and(|mut stage| {
+                stage.recut = !stage.floating;
+                stage.recut
+            });
+            if recut {
+                settle_card(&stage);
+            }
+        }
+        return;
+    }
+    let (parent, card, cuts, chrome, clip, pages, away, moving, recut) = {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
         };
@@ -2198,6 +2243,7 @@ fn settle_card(state: &Rc<RefCell<State>>) {
             pages,
             away,
             moving,
+            std::mem::take(&mut state.recut),
         )
     };
     if moving {
@@ -2272,7 +2318,7 @@ fn settle_card(state: &Rc<RefCell<State>>) {
         rects: rects.clone(),
         pages: shown.clone(),
     };
-    if clip.as_ref() != Some(&key)
+    if (recut || clip.as_ref() != Some(&key))
         && super::sidebar_card::clip_chrome(parent, chrome, (client.right, client.bottom), &rects)
     {
         if let Ok(mut state) = state.try_borrow_mut() {
@@ -2534,7 +2580,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         }
     }
     if placement.delta.raise {
-        if !placement.fullscreen {
+        if !placement.on_top {
             applied.raised = Some(false);
         } else if unsafe {
             SetWindowPos(

@@ -65,6 +65,7 @@ impl Shell {
         // `commit` and remain draggable through path-based recomputation.
         self.capture_departed_tab_preview();
         self.drop_divider();
+        self.settle_peek();
         let mut native = self.apply(effects);
         self.schedule_persist();
         // Visibility has to land before dormancy. WebView2 only accepts a

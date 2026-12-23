@@ -84,6 +84,7 @@ mod edge_reach;
 mod external_links;
 #[cfg(feature = "work-product")]
 mod favicon_probe;
+mod file_handoff;
 mod focus_alerts;
 mod haptics;
 mod help;
@@ -126,6 +127,7 @@ mod relaunch;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod renderer_recovery;
 mod resource_close;
+mod screenshot;
 mod search_providers;
 mod smooth_scroll;
 mod spaces;
@@ -1782,6 +1784,9 @@ struct TabChanged(zephium_ipc::TabView);
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
 struct MiniChanged(zephium_ipc::MiniView);
 
+#[derive(Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+struct PeekChanged(Option<zephium_ipc::PeekView>);
+
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
 struct FaviconsChanged(zephium_ipc::FaviconsView);
 
@@ -2278,6 +2283,16 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             autofill::autofill_form_entry_delete,
             autofill::autofill_form_entries_clear,
             autofill::autofill_never_save_remove,
+            mini::peek_action,
+            screenshot::peek_backdrop,
+            file_handoff::file_drag,
+            file_handoff::file_copy,
+            screenshot::screenshot_take,
+            screenshot::screenshot_finish,
+            screenshot::screenshot_cancel,
+            screenshot::screenshot_action,
+            screenshot::screenshot_folder,
+            screenshot::screenshot_choose_folder,
             clipboard::clipboard_list,
             clipboard::clipboard_text,
             clipboard::clipboard_use,
@@ -2325,6 +2340,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             NoteOpenRequested,
             TabChanged,
             MiniChanged,
+            PeekChanged,
             ExtensionActionsChanged,
             ExtensionActionFailed,
             ExtensionActionShortcut,
@@ -4466,6 +4482,7 @@ fn execute_command_or(
             | "find.previous"
             | "work.dictate"
             | "clipboard.show"
+            | "screenshot.show"
     ) {
         return if try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id) {
             accepted_ui_operation()
@@ -5273,6 +5290,7 @@ async fn download_call(
     };
     let (send, receive) = tokio::sync::oneshot::channel();
     let interactive = matches!(call, zephium_core::downloads::DownloadCall::ChooseDirectory);
+    let indicator = matches!(call, zephium_core::downloads::DownloadCall::Indicator);
     let shell = app.state::<Handle>().inner().clone();
     if !shell.dispatch(Command::DownloadCall {
         expected_profile: profile,
@@ -5290,6 +5308,12 @@ async fn download_call(
     )
     .await
     {
+        // One indicator for both downloaders of the Space shown.
+        Ok(Ok(DownloadResponse::Indicator { snapshot })) if indicator => {
+            DownloadResponse::Indicator {
+                snapshot: snapshot.with(prism_downloads::shown_in_indicator(&caller).await),
+            }
+        }
         Ok(Ok(response)) => response,
         _ => failed(DownloadError::Unavailable),
     }
@@ -5380,8 +5404,8 @@ fn airspace_cuts(
                 || !rect.radius.is_finite()
                 || rect.width <= 0.0
                 || rect.height <= 0.0
-                || rect.width > 4096.0
-                || rect.height > 4096.0
+                || rect.width > 16_384.0
+                || rect.height > 16_384.0
         })
     {
         return false;
@@ -7776,6 +7800,11 @@ fn finish_browser_setup(
     let sink_app = handle.clone();
     let terminal_failure_app = handle.clone();
     smooth_scroll::load(|key| APP_STORE.get().and_then(|store| store.app_setting(key)));
+    mini::init_peek(
+        APP_STORE
+            .get()
+            .and_then(|store| store.app_setting("peek.trigger")),
+    );
     let engine = Arc::new(zephium_engine::install(
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         parent,
@@ -7868,6 +7897,7 @@ fn finish_browser_setup(
     prism_downloads::attach_engine(&engine);
     #[cfg(target_os = "windows")]
     clipboard::attach_engine(&engine);
+    screenshot::attach_engine(&engine);
     let operation_ledger = OperationLedger::default();
     app.manage(operation_ledger.clone());
     app.manage(TabMenuTarget::default());
@@ -8061,11 +8091,15 @@ fn finish_browser_setup(
                 page_assist::preference_changed(key, value);
                 smooth_scroll::preference_changed(&emit_handle, key, value);
                 clipboard::preference_changed(key, value);
+                mini::peek_preference_changed(key, value);
                 if material::theme_changed(key, value) {
                     reinstall_native_materials(&emit_handle);
                 }
                 if let Some(keymap) = emit_handle.try_state::<keymap::Keymap>() {
                     let language = key == "ui.language" && menu_text::set_language(Some(value));
+                    if language {
+                        mini::name_peek_menu();
+                    }
                     if keymap.follow_preference(key, value) || language {
                         keymap.rebuild_menu_bar(&emit_handle);
                     }
@@ -8161,6 +8195,7 @@ fn finish_browser_setup(
         Projection::MiniOpened(opened) => mini::open(&emit_handle, opened),
         Projection::Mini(view) => mini::project(&emit_handle, &view),
         Projection::MiniClosed(closed) => mini::close(&emit_handle, closed),
+        Projection::Peek(view) => mini::project_peek(&emit_handle, view.as_ref()),
         Projection::ExternalTabsOpened => external_links::forward_pending(&emit_handle),
     });
 

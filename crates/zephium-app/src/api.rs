@@ -50,7 +50,10 @@ pub struct WindowContext {
     /// only now.
     pub private_recent: bool,
     /// The page in front, unless one of the browser's own pages covers it.
+    /// A link preview is in front of its tab.
     pub tab: Option<ItemId>,
+    /// The tab beneath a link preview, while one is open.
+    pub beneath: Option<ItemId>,
     /// That page, when it is a regular webpage.
     pub page: Option<WindowPage>,
     /// The browser's own page in front, by its command's name.
@@ -154,6 +157,16 @@ pub trait PresentationChrome: GeometryChrome {
     /// The same barrier for the page of a mini window, whose own toolbar
     /// must show the exact page before it may appear.
     fn apply_mini_presentation(
+        &self,
+        _window: zephium_core::ids::WindowId,
+        _presentation: ChromePresentation,
+        _done: ChromePresentationCallback,
+    ) -> ChromePresentationDispatch {
+        ChromePresentationDispatch::Rejected
+    }
+
+    /// The same for a link preview, whose bar is part of the main window.
+    fn apply_peek_presentation(
         &self,
         _window: zephium_core::ids::WindowId,
         _presentation: ChromePresentation,
@@ -305,6 +318,8 @@ pub enum MiniAction {
     Reload,
     /// Moves the page into the main window as a tab and closes the window.
     OpenInMain,
+    /// Puts a link preview's page beside the tab beneath it.
+    OpenInSplit,
     /// The same, into the space the person picked.
     OpenInSpace(zephium_core::ids::SpaceId),
     Close,

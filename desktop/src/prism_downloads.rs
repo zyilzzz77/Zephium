@@ -34,6 +34,7 @@ use crate::{authorize, emit_to_privileged, shutdown_started, CallerPolicy, APP_S
 
 pub(crate) mod fallback;
 mod images;
+mod indicator;
 
 const EVENT_JOB: &str = "zephium:prism-job";
 const EVENT_TOOLS: &str = "zephium:prism-tools";
@@ -257,6 +258,7 @@ fn emit_tools(status: Option<ToolsView>, progress: Option<ToolInstallProgress>, 
 /// Status changes go out at once; byte progress at most every 200 ms.
 fn emit_job(job: PrismJobView) {
     images::job_changed(&job);
+    indicator::job_changed(&job);
     let due = {
         let mut last = last_emitted().lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
@@ -1309,6 +1311,41 @@ pub(crate) async fn prism_download_action(
     })
     .await
     .unwrap_or(false)
+}
+
+/// What the shown Space's jobs add to the floating download indicator. A
+/// private Space has none.
+pub(crate) async fn shown_in_indicator(
+    caller: &WebviewWindow,
+) -> Vec<zephium_core::download_indicator::DownloadIndicatorEntry> {
+    let Some(info) = space_of(caller, None).await else {
+        return Vec::new();
+    };
+    tauri::async_runtime::spawn_blocking(move || indicator::entries(info.storage_profile))
+        .await
+        .unwrap_or_default()
+}
+
+/// The file of a completed job of the named Space, or of the one shown.
+pub(crate) async fn completed_file(
+    caller: &WebviewWindow,
+    space_id: Option<String>,
+    id: String,
+) -> Option<PathBuf> {
+    if id.len() > 64 {
+        return None;
+    }
+    let info = space_of(caller, space_id).await?;
+    let manager = manager()?;
+    tauri::async_runtime::spawn_blocking(move || manager.completed_path(info.storage_profile, &id))
+        .await
+        .ok()?
+}
+
+/// The folder downloads of a Space go to; the system's own for a private one,
+/// which has no choice kept.
+pub(crate) fn downloads_folder(profile: Option<ProfileId>) -> Option<PathBuf> {
+    profile.map_or_else(downloads_dir, destination)
 }
 
 /// A downloads folder as the file manager is given it, while it exists. The

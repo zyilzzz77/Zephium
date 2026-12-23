@@ -3,10 +3,13 @@
   import { loadPrismDownloadSettings } from "$features/downloads";
   import * as m from "$shared/i18n/messages";
   import LazyView from "$shared/ui/LazyView";
+  import { IS_WINDOWS } from "$shared/platform";
   import DownloadPreferences from "../DownloadPreferences.svelte";
+  import ScreenshotPreferences from "../ScreenshotPreferences.svelte";
 </script>
 
 <DownloadPreferences />
+{#if IS_WINDOWS}<ScreenshotPreferences />{/if}
 {#if tabs.profile()?.id}{#key tabs.profile()?.id}<LazyView
       loader={loadPrismDownloadSettings}
       loadingLabel={m.download_loading()}

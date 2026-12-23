@@ -21,7 +21,7 @@ use history::{Entry, History, Wanted};
 #[cfg(target_os = "windows")]
 mod capture;
 #[cfg(target_os = "windows")]
-pub(crate) use capture::attach_engine;
+pub(crate) use capture::{attach_engine, keep_screenshot, put_file, put_picture};
 mod history;
 #[cfg(any(target_os = "windows", test))]
 mod picture;

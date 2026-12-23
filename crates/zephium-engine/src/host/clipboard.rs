@@ -46,6 +46,28 @@ impl EngineHost {
         }))
     }
 
+    /// Takes a picture of page `id`, as long as it shows the same document.
+    pub(crate) fn page_shot(
+        &self,
+        id: ItemId,
+        area: crate::ShotArea,
+        done: Box<dyn FnOnce(Option<crate::PageShot>)>,
+    ) {
+        let Some(observed) = self.views.get(&id) else {
+            return done(None);
+        };
+        let permit = observed.event_permit.clone();
+        let navigation = observed.navigation.clone();
+        let Some((epoch, committed)) = navigation.committed_snapshot() else {
+            return done(None);
+        };
+        let current = std::rc::Rc::new(move || {
+            permit.active_token().is_some()
+                && navigation.matches_committed_snapshot(epoch, &committed)
+        });
+        crate::platform::imp::page_shot::capture(&observed.view, area, current, done);
+    }
+
     /// Gives page `id` the keyboard and pastes the clipboard where its caret
     /// is. `done` hears whether the page took it; false leaves the clipboard
     /// for the person to paste.

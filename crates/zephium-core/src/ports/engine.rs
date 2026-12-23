@@ -970,6 +970,16 @@ pub trait Engine {
     fn hosts_mini_windows(&self) -> bool {
         false
     }
+    /// Whether a page can lie over the main window's pages, as a link
+    /// preview does.
+    fn hosts_peek(&self) -> bool {
+        false
+    }
+    /// Makes `window` such a preview before its first layout. It has no
+    /// native window; `release_window` ends it.
+    fn float_window(&self, _window: WindowId) -> NativeDispatch {
+        NativeDispatch::Unsupported
+    }
     /// Retires the stage of a window other than the main one before its
     /// native window goes away. A later layout for it is refused.
     fn release_window(&self, _window: WindowId) -> NativeDispatch {
@@ -2072,6 +2082,11 @@ pub enum EngineEvent {
         id: ItemId,
     },
     NewWindowRequested {
+        id: ItemId,
+        url: String,
+    },
+    /// The person asked for a link on this page to open in a preview over it.
+    LinkPeekRequested {
         id: ItemId,
         url: String,
     },

@@ -239,9 +239,25 @@ pub enum IndicatorEntryState {
     Cancelled,
 }
 
+/// Who downloads a file, and so who answers for its buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorSource {
+    /// The page view's own downloader.
+    #[default]
+    Browser,
+    /// The Space's download manager.
+    Prism,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DownloadIndicatorEntry {
     pub id: String,
+    pub source: IndicatorSource,
+    /// The site a post, video or song came from, by its short name.
+    pub site: Option<String>,
+    /// The picture that goes with it, as the download manager keeps it.
+    pub thumbnail_url: Option<String>,
     pub filename: String,
     pub state: IndicatorEntryState,
     #[specta(type = f64)]
@@ -253,9 +269,27 @@ pub struct DownloadIndicatorEntry {
     #[specta(type = f64)]
     pub speed_bps: u64,
     pub speed_text: String,
+    pub can_pause: bool,
+    pub can_resume: bool,
     pub can_cancel: bool,
     pub can_open: bool,
     pub can_reveal: bool,
+    /// The file is whole and in place: it may be dragged out or copied.
+    pub can_hand_over: bool,
+    /// How long ago it settled; none while it runs.
+    #[specta(type = f64)]
+    pub settled_ago_ms: Option<u64>,
+}
+
+impl DownloadIndicatorEntry {
+    fn active(&self) -> bool {
+        !matches!(
+            self.state,
+            IndicatorEntryState::Completed
+                | IndicatorEntryState::Failed
+                | IndicatorEntryState::Cancelled
+        )
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -282,6 +316,54 @@ pub struct DownloadIndicatorSnapshot {
 }
 
 impl DownloadIndicatorSnapshot {
+    /// Puts another downloader's files among these, as one list: what runs
+    /// first, then what settled last, with one speed and one percentage.
+    pub fn with(mut self, more: Vec<DownloadIndicatorEntry>) -> Self {
+        if more.is_empty() {
+            return self;
+        }
+        let (mut active, mut settled): (Vec<_>, Vec<_>) = self
+            .entries
+            .drain(..)
+            .chain(more)
+            .partition(DownloadIndicatorEntry::active);
+        settled.sort_by_key(|entry| entry.settled_ago_ms.unwrap_or(u64::MAX));
+        settled.truncate(RECENT_ENTRIES);
+        let sum = |value: fn(&DownloadIndicatorEntry) -> u64| {
+            active
+                .iter()
+                .fold(0_u64, |sum, entry| sum.saturating_add(value(entry)))
+        };
+        self.total_speed_bps = sum(|entry| entry.speed_bps);
+        self.total_speed_text = format_speed(self.total_speed_bps);
+        self.received_total = sum(|entry| entry.received);
+        self.received_text = format_bytes(self.received_total);
+        self.total = (!active.is_empty()
+            && active
+                .iter()
+                .all(|entry| entry.total.is_some_and(|total| total > 0)))
+        .then(|| sum(|entry| entry.total.unwrap_or(0)));
+        self.percent = self
+            .total
+            .map(|total| percent_of(self.received_total, total));
+        self.active_count = u32::try_from(active.len()).unwrap_or(u32::MAX);
+        let latest = settled.first();
+        self.settled_ago_ms = latest.and_then(|entry| entry.settled_ago_ms);
+        self.settled_ok = latest.is_some_and(|entry| entry.state == IndicatorEntryState::Completed);
+        self.phase = if !active.is_empty() {
+            IndicatorPhase::Downloading
+        } else if latest.is_none() {
+            IndicatorPhase::Idle
+        } else if self.settled_ok {
+            IndicatorPhase::Completed
+        } else {
+            IndicatorPhase::Failed
+        };
+        active.append(&mut settled);
+        self.entries = active;
+        self
+    }
+
     /// What the overlay should draw right now, applying the visibility and
     /// completion-hold preferences. `hovered` pauses the hold.
     pub fn display(&self, settings: &DownloadIndicatorSettings, hovered: bool) -> IndicatorDisplay {
@@ -611,6 +693,9 @@ impl IndicatorTracker {
             };
             entries.push(DownloadIndicatorEntry {
                 id: entry.id.clone(),
+                source: IndicatorSource::Browser,
+                site: None,
+                thumbnail_url: None,
                 filename: entry.filename.clone(),
                 state: entry.state,
                 received: entry.received,
@@ -618,9 +703,13 @@ impl IndicatorTracker {
                 percent,
                 speed_bps: speed,
                 speed_text: format_speed(speed),
+                can_pause: entry.state == IndicatorEntryState::Downloading,
+                can_resume: entry.state == IndicatorEntryState::Paused,
                 can_cancel: entry.state != IndicatorEntryState::Held,
                 can_open: false,
                 can_reveal: false,
+                can_hand_over: false,
+                settled_ago_ms: None,
             });
         }
         let combined_percent = if all_known && total_sum > 0 {
@@ -638,6 +727,9 @@ impl IndicatorTracker {
         {
             entries.push(DownloadIndicatorEntry {
                 id: entry.id.clone(),
+                source: IndicatorSource::Browser,
+                site: None,
+                thumbnail_url: None,
                 filename: entry.filename.clone(),
                 state: entry.state,
                 received: entry.received,
@@ -647,9 +739,17 @@ impl IndicatorTracker {
                     .and_then(|total| (total > 0).then(|| percent_of(entry.received, total))),
                 speed_bps: 0,
                 speed_text: format_speed(0),
+                can_pause: false,
+                can_resume: false,
                 can_cancel: false,
                 can_open: entry.state == IndicatorEntryState::Completed,
                 can_reveal: entry.state == IndicatorEntryState::Completed && entry.has_destination,
+                can_hand_over: entry.state == IndicatorEntryState::Completed
+                    && entry.has_destination,
+                settled_ago_ms: Some(
+                    u64::try_from(now.saturating_duration_since(entry.finished_at).as_millis())
+                        .unwrap_or(u64::MAX),
+                ),
             });
         }
         let phase = if active_count > 0 {
@@ -756,6 +856,117 @@ mod tests {
 
     fn profile() -> ProfileId {
         ProfileId::generate()
+    }
+
+    fn managed(
+        id: &str,
+        state: IndicatorEntryState,
+        received: u64,
+        total: Option<u64>,
+        settled_ago_ms: Option<u64>,
+    ) -> DownloadIndicatorEntry {
+        DownloadIndicatorEntry {
+            id: id.into(),
+            source: IndicatorSource::Prism,
+            site: None,
+            thumbnail_url: None,
+            filename: format!("{id}.mp4"),
+            state,
+            received,
+            total,
+            percent: None,
+            speed_bps: if settled_ago_ms.is_none() { 1024 } else { 0 },
+            speed_text: String::new(),
+            can_pause: false,
+            can_resume: false,
+            can_cancel: false,
+            can_open: false,
+            can_reveal: false,
+            can_hand_over: false,
+            settled_ago_ms,
+        }
+    }
+
+    #[test]
+    fn two_downloaders_make_one_list_one_speed_and_one_percentage() {
+        let (owner, start) = (profile(), Instant::now());
+        let mut tracker = IndicatorTracker::new();
+        tracker.started(owner, "a", "a.zip", Some(1000), start);
+        tracker.progress(owner, "a", 500, Some(1000), start + Duration::from_secs(1));
+        let now = start + Duration::from_millis(1100);
+        let alone = tracker.snapshot(owner, now);
+        let speed = alone.total_speed_bps;
+        let both = alone.with(vec![managed(
+            "b",
+            IndicatorEntryState::Downloading,
+            1500,
+            Some(3000),
+            None,
+        )]);
+        assert_eq!(
+            (both.phase, both.active_count),
+            (IndicatorPhase::Downloading, 2)
+        );
+        assert_eq!((both.total, both.percent), (Some(4000), Some(50)));
+        assert_eq!(both.total_speed_bps, speed + 1024);
+        // One file of unknown size leaves the whole without a percentage.
+        let unknown = tracker.snapshot(owner, now).with(vec![managed(
+            "c",
+            IndicatorEntryState::Downloading,
+            9,
+            None,
+            None,
+        )]);
+        assert_eq!((unknown.total, unknown.percent), (None, None));
+    }
+
+    #[test]
+    fn the_newest_result_of_either_downloader_decides_what_is_shown() {
+        let (owner, start) = (profile(), Instant::now());
+        let mut tracker = IndicatorTracker::new();
+        tracker.started(owner, "a", "a.zip", None, start);
+        tracker.finished(
+            owner,
+            "a",
+            "a.zip",
+            IndicatorOutcome::Completed,
+            true,
+            10,
+            None,
+            start,
+        );
+        let now = start + Duration::from_secs(5);
+        let mixed = tracker.snapshot(owner, now).with(vec![
+            managed("old", IndicatorEntryState::Completed, 1, None, Some(9000)),
+            managed("new", IndicatorEntryState::Failed, 1, None, Some(100)),
+        ]);
+        let order: Vec<&str> = mixed
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(order, ["new", "a", "old"]);
+        assert_eq!(
+            (mixed.phase, mixed.settled_ago_ms),
+            (IndicatorPhase::Failed, Some(100))
+        );
+        assert!(mixed.entries[1].can_hand_over);
+        // The list stays as short as either's own.
+        let many = (0..20)
+            .map(|id| {
+                managed(
+                    &id.to_string(),
+                    IndicatorEntryState::Completed,
+                    1,
+                    None,
+                    Some(id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            tracker.snapshot(owner, now).with(many).entries.len(),
+            RECENT_ENTRIES
+        );
     }
 
     #[test]

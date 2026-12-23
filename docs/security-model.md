@@ -620,6 +620,28 @@ sent; the Referer is the site's, or for a single image the tab's origin alone, t
 from the browser. A download the person starts or a page's ordinary download is not
 held to this, so a local server still works.
 
+**Files handed to other programs (Windows).** The interface drags or copies a finished
+file by naming a download or screenshot, never a path. Rust finds the file from that
+record in the Space shown, requires a browser download to still be the file it saved,
+and refuses folders, links and files still being written. The system drag offers a copy
+only, and one that begins after the button was let go drops nothing.
+
+**Screenshots (Windows).** The page's own renderer takes the picture while the page is in
+front and its document unchanged; one picture is at most 16,384 pixels long and 64 MiB
+decoded. Pictures wait in memory and are served to the main interface by token alone.
+Files are written whole under a name nothing has yet, which carries the page's host and
+the time, never its path or query; a private page leaves no host. Only the native picker
+sets another folder. A private page's picture is never written into the clipboard
+history and asks Windows' own to leave it out.
+
+**Link previews (Windows).** A preview is asked for by a held key on a real click, as
+WebView2 reports it, or from the page's native menu; no page script takes part. Only
+ordinary web addresses are previewed. The page runs in the storage partition of the
+Space it was opened from, private ones included, and passes the same presentation check
+as a mini window: its bar must show the exact address before the page appears. One
+preview is open at most. It ends, view and all, with the tab it lies over, and becomes a
+tab only of the same Space.
+
 **Human downloads on Windows.** The adapter retains the original WebView2
 DownloadStarting event/deferral and operation. Default cancellation and hidden
 native download UI precede host admission. Cookies, POST bodies and blob/data

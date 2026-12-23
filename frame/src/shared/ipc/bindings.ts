@@ -789,6 +789,38 @@ export const commands = {
 	autofillFormEntryDelete: (id: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_form_entry_delete", { id, spaceId }),
 	autofillFormEntriesClear: (spaceId: string | null) => __TAURI_INVOKE<number>("autofill_form_entries_clear", { spaceId }),
 	autofillNeverSaveRemove: (origin: string, category: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_never_save_remove", { origin, category, spaceId }),
+	peekAction: (action: PeekIntent) => __TAURI_INVOKE<OperationAdmission>("peek_action", { action }),
+	/**
+	 *  A picture of the page in front, for a link preview to show dimmed around
+	 *  itself; `open` false forgets it. None when it could not be taken in time.
+	 */
+	peekBackdrop: (open: boolean) => __TAURI_INVOKE<string | null>("peek_backdrop", { open }),
+	/**
+	 *  Starts a system drag of a finished file from under the pointer, and
+	 *  answers when it ends.
+	 */
+	fileDrag: (file: HandoffFile) => __TAURI_INVOKE<HandoffOutcome>("file_drag", { file }),
+	/**  Puts a finished file on the clipboard, to be pasted as a file. */
+	fileCopy: (file: HandoffFile) => __TAURI_INVOKE<HandoffOutcome>("file_copy", { file }),
+	/**  Takes the page in front. A region waits for `screenshot_finish`. */
+	screenshotTake: (area: ScreenshotArea) => __TAURI_INVOKE<ScreenshotReply>("screenshot_take", { area }),
+	/**  Keeps the chosen part of a waiting picture, all of it without a choice. */
+	screenshotFinish: (token: string, cut: {
+	x: number,
+	y: number,
+	width: number,
+	height: number,
+} | null, keep: ScreenshotKeep) => __TAURI_INVOKE<ScreenshotReply>("screenshot_finish", { token, cut, keep }),
+	/**  Forgets a waiting picture. */
+	screenshotCancel: (token: string) => __TAURI_INVOKE<boolean>("screenshot_cancel", { token }),
+	screenshotAction: (token: string, action: ScreenshotAction) => __TAURI_INVOKE<boolean>("screenshot_action", { token, action }),
+	/**  The folder screenshots are saved in, to be shown. */
+	screenshotFolder: () => __TAURI_INVOKE<string | null>("screenshot_folder"),
+	/**
+	 *  Lets the person pick the folder, or puts the usual one back. Answers with
+	 *  the folder used from now on, none when nothing changed.
+	 */
+	screenshotChooseFolder: (usual: boolean) => __TAURI_INVOKE<string | null>("screenshot_choose_folder", { usual }),
 	/**  Lists entries, the last used first. None when there is no history here. */
 	clipboardList: (kind: ClipboardKind, from: ClipboardFrom, query: string, offset: number, limit: number) => __TAURI_INVOKE<{
 	items: ClipboardItem[],
@@ -962,6 +994,7 @@ export const events = {
 	notesChanged: makeEvent<NotesChanged>("notes-changed"),
 	operationProcessed: makeEvent<OperationProcessed>("operation-processed"),
 	pagePermissionPromptChanged: makeEvent<PagePermissionPromptChanged>("page-permission-prompt-changed"),
+	peekChanged: makeEvent<PeekChanged>("peek-changed"),
 	prismJobChanged: makeEvent<PrismJobChanged>("prism-job-changed"),
 	prismMediaDetected: makeEvent<PrismMediaDetected>("prism-media-detected"),
 	prismNotice: makeEvent<PrismNotice>("prism-notice"),
@@ -1894,6 +1927,11 @@ export type DownloadError = "invalid" | "unavailable" | "unsupported" | "capacit
 
 export type DownloadIndicatorEntry = {
 	id: string,
+	source: IndicatorSource,
+	/**  The site a post, video or song came from, by its short name. */
+	site: string | null,
+	/**  The picture that goes with it, as the download manager keeps it. */
+	thumbnail_url: string | null,
 	filename: string,
 	state: IndicatorEntryState,
 	received: number | null,
@@ -1902,9 +1940,15 @@ export type DownloadIndicatorEntry = {
 	percent: number | null,
 	speed_bps: number | null,
 	speed_text: string,
+	can_pause: boolean,
+	can_resume: boolean,
 	can_cancel: boolean,
 	can_open: boolean,
 	can_reveal: boolean,
+	/**  The file is whole and in place: it may be dragged out or copied. */
+	can_hand_over: boolean,
+	/**  How long ago it settled; none while it runs. */
+	settled_ago_ms: number | null,
 };
 
 /**
@@ -2162,6 +2206,25 @@ export type FocusView = {
 	allowed: string[],
 };
 
+/**  A finished file, as the interface knows it. */
+export type HandoffFile =
+/**  A completed job of the Space's download manager. */
+{ kind: "prism"; space_id: string | null; id: string } |
+/**  A completed browser download of a profile. */
+{ kind: "download"; profile: string; id: string } |
+/**  A saved screenshot, by the token its notice carries. */
+{ kind: "screenshot"; token: string };
+
+export type HandoffOutcome =
+/**  Another program took the file. */
+"dropped" |
+/**  Let go where nothing takes files, or with Escape. */
+"cancelled" |
+/**  The file is on the clipboard. */
+"copied" |
+/**  The file was moved, renamed or deleted. */
+"missing" | "failed";
+
 export type HapticKind = "align" | "level";
 
 /**
@@ -2277,6 +2340,13 @@ export type IndicatorEntryState =
 "held" | "completed" | "failed" | "cancelled";
 
 export type IndicatorPhase = "idle" | "downloading" | "completed" | "failed";
+
+/**  Who downloads a file, and so who answers for its buttons. */
+export type IndicatorSource =
+/**  The page view's own downloader. */
+"browser" |
+/**  The Space's download manager. */
+"prism";
 
 export type ItemId = string;
 
@@ -3367,6 +3437,34 @@ export type PanelState = {
 	mini: boolean,
 };
 
+export type PeekChanged = PeekView | null;
+
+/**  What the preview's bar may ask of it. */
+export type PeekIntent = "back" | "forward" | "reload" | "open_as_tab" | "open_in_split" | "close";
+
+/**  Where a link preview lies, in the interface's pixels. */
+export type PeekLayoutView = {
+	/**  The pages it lies over. */
+	area: PeekRect,
+	card: PeekRect,
+	/**  The page itself, which the chrome leaves free. */
+	page: PeekRect,
+};
+
+export type PeekRect = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+};
+
+/**  A link preview: a mini window's page over the main window's. */
+export type PeekView = {
+	mini: MiniView,
+	/**  None while something of the browser's own covers the pages. */
+	layout: PeekLayoutView | null,
+};
+
 export type PersonalHideView = {
 	id: string,
 	label: string,
@@ -4021,6 +4119,56 @@ export type SavedLoginView = {
 	updated_at: number | null,
 	last_used_at: number | null,
 	use_count: number,
+};
+
+export type ScreenshotAction = "copy" | "open" | "reveal" |
+/**  The notice went away: the picture need not be held any longer. */
+"release";
+
+export type ScreenshotArea =
+/**  The person draws what to keep over the picture. */
+"region" | "visible" | "full";
+
+/**  A part of the picture, in the picture's own pixels. */
+export type ScreenshotCut = {
+	x: number,
+	y: number,
+	width: number,
+	height: number,
+};
+
+export type ScreenshotFrame = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+};
+
+/**  Where a finished screenshot goes. */
+export type ScreenshotKeep =
+/**  As the settings say. */
+"settings" | "copy" | "save";
+
+export type ScreenshotRefusal =
+/**  No page is in front. */
+"no_page" | "busy" | "failed";
+
+export type ScreenshotReply =
+/**  The picture to choose a part of, and where the page stands. */
+{ kind: "ready"; token: string; image: string; width: number; height: number; frame: ScreenshotFrame } | { kind: "taken"; shot: ScreenshotView } | { kind: "refused"; reason: ScreenshotRefusal };
+
+export type ScreenshotView = {
+	token: string,
+	thumbnail: string,
+	width: number,
+	height: number,
+	/**  The saved file's name; none when it was only copied. */
+	file_name: string | null,
+	copied: boolean,
+	/**  Saving was asked for and failed. */
+	save_failed: boolean,
+	/**  The page went on below what the picture holds. */
+	clamped: boolean,
 };
 
 export type SearchAction = { type: "OpenNote"; id: string } | { type: "ActivateTab"; id: string } | { type: "OpenUrl"; url: string } | { type: "RunCommand"; id: string };

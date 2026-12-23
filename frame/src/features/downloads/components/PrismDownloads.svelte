@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Cancel01Icon,
+    Copy01Icon,
     DashboardSpeed01Icon,
     Delete02Icon,
     Download04Icon,
@@ -14,7 +15,13 @@
     Video01Icon,
   } from "@hugeicons/core-free-icons";
   import { untrack } from "svelte";
-  import type { PrismJobAction, PrismJobView, VideoPreset } from "$shared/ipc/bindings";
+  import type {
+    HandoffFile,
+    HandoffOutcome,
+    PrismJobAction,
+    PrismJobView,
+    VideoPreset,
+  } from "$shared/ipc/bindings";
   import Button from "$shared/ui/Button";
   import EmptyState from "$shared/ui/EmptyState";
   import Field from "$shared/ui/Field";
@@ -24,6 +31,8 @@
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import * as m from "$shared/i18n/messages";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
+  import { copyFile, fileDrag } from "$session/file-handoff";
+  import * as notices from "$session/notice.svelte";
   import FileGlyph from "./FileGlyph.svelte";
   import SegmentStrip from "./SegmentStrip.svelte";
   import Thumbnail from "./Thumbnail.svelte";
@@ -168,6 +177,18 @@
     void prism.act(job.id, action);
   }
 
+  const fileOf = (job: PrismJobView): HandoffFile | null =>
+    job.status === "completed" ? { kind: "prism", space_id: prism.spaceId(), id: job.id } : null;
+  function handedOver(outcome: HandoffOutcome) {
+    if (outcome === "copied") notices.show(m.file_copied(), "download");
+    else if (outcome === "missing") notices.show(m.file_missing(), "download");
+    else if (outcome === "failed") notices.show(m.file_handoff_failed(), "download");
+  }
+  function copy(job: PrismJobView) {
+    const file = fileOf(job);
+    if (file) void copyFile(file).then(handedOver);
+  }
+
   const nameOf = (job: PrismJobView) => job.page_title || job.file_name;
   const uid = $props.id();
 </script>
@@ -175,7 +196,11 @@
 {#snippet row(job: PrismJobView)}
   {@const name = nameOf(job)}
   {@const unfinished = isRunning(job) || job.status === "paused"}
-  <li data-status={job.status}>
+  <li
+    data-status={job.status}
+    title={job.status === "completed" ? m.file_drag_hint() : undefined}
+    use:fileDrag={{ file: fileOf(job), onend: handedOver }}
+  >
     <span class="tile" aria-hidden="true">
       {#snippet glyph()}{#if job.kind === "media"}<Icon
             icon={isAudioPreset(job.format_preset as VideoPreset) ? MusicNote01Icon : Video01Icon}
@@ -229,6 +254,11 @@
           onclick={() => act(job, "cancel")}
         />{/if}
       {#if job.status === "completed"}<IconButton
+          icon={Copy01Icon}
+          label={m.file_copy_named({ name })}
+          size={15}
+          onclick={() => copy(job)}
+        /><IconButton
           icon={LinkSquare02Icon}
           label={m.prism_action_open({ name })}
           size={15}
@@ -650,6 +680,15 @@
     padding: 8px;
     border-radius: var(--radius-row);
     transition: background-color var(--motion-instant) var(--ease-smooth);
+  }
+
+  li:global([data-file-drag]) {
+    cursor: grab;
+  }
+
+  li:global([data-dragging]) {
+    cursor: grabbing;
+    opacity: 0.6;
   }
 
   li:hover,

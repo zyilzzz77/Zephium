@@ -32,6 +32,7 @@ import type {
   ItemsChanged,
   KeymapChanged,
   MiniView,
+  PeekView,
   LayoutChanged,
   MediaPlayerChanged,
   OperationProcessed,
@@ -77,6 +78,7 @@ export const nativeEventNames = {
   panelState: "zephium:panel-state",
   mini: "zephium:mini",
   miniPresentation: "zephium:mini-presentation",
+  peek: "zephium:peek",
   favicons: "zephium:favicons",
   noteOpenRequested: "zephium:note-open-requested",
   resourceChanged: "zephium:resource-changed",
@@ -144,6 +146,7 @@ export const events = {
   panelState: scopedEvent<PanelState>(nativeEventNames.panelState),
   mini: scopedEvent<MiniView>(nativeEventNames.mini),
   miniPresentation: scopedEvent<MiniPresentation>(nativeEventNames.miniPresentation),
+  peek: scopedEvent<PeekView | null>(nativeEventNames.peek),
   browserCredentialCapabilityChanged: scopedEvent<BrowserCredentialCapabilityChanged>(
     nativeEventNames.browserCredentialCapabilityChanged,
   ),

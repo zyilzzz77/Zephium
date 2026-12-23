@@ -39,6 +39,8 @@
   import { chooseFromButtonMenu, ExtensionsSection, PinnedExtensions } from "$features/extensions";
   import { loadWebExtensionManager, StoreInstallRail } from "$features/webext";
   import { ClipboardTrayRow, clipboardPanel, loadClipboardPanel } from "$features/clipboard";
+  import { loadScreenshotChrome, screenshot, ScreenshotTrayRow } from "$features/screenshot";
+  import { loadLinkPeek } from "$features/mini";
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { SpaceBar } from "$features/tabs";
@@ -422,6 +424,7 @@
       if (command.id === "tab.clearSiteData") clearRequest.ask(tabs.takeMenuTargetUrl());
       if (command.id === "page.clearSiteData") clearRequest.ask(tabs.activeTab()?.url);
       if (command.id === "clipboard.show" && IS_WINDOWS) clipboardPanel.toggle();
+      if (command.id === "screenshot.show" && IS_WINDOWS) screenshot.toggle();
       if (command.id === "find.show") findInPage.show(tabs.activeId());
       if (command.id === "find.next") findInPage.step(true, tabs.activeId());
       if (command.id === "find.previous") findInPage.step(false, tabs.activeId());
@@ -851,7 +854,7 @@
                     {/snippet}
                     <BlockerShield {open} head={page ? siteHead : undefined} />
                     <ExtensionsSection />
-                    {#if open}<ClipboardTrayRow />{/if}
+                    {#if open}<ClipboardTrayRow /><ScreenshotTrayRow />{/if}
                     <SiteDetails {page} {open} />
                   {/snippet}
                 </UtilityTray>
@@ -977,7 +980,7 @@
                       {/snippet}
                       <BlockerShield {open} head={page ? siteHead : undefined} />
                       <ExtensionsSection />
-                      {#if open}<ClipboardTrayRow />{/if}
+                      {#if open}<ClipboardTrayRow /><ScreenshotTrayRow />{/if}
                       <SiteDetails {page} {open} />
                     {/snippet}
                   </UtilityTray>
@@ -1118,9 +1121,11 @@
     onopen={openDownloads}
   />{/await}
 {#if IS_WINDOWS}{#await loadClipboardPanel() then { default: ClipboardPanel }}<ClipboardPanel
+    />{/await}{#await loadLinkPeek() then { default: LinkPeek }}<LinkPeek
+    />{/await}{#await loadScreenshotChrome() then { default: ScreenshotChrome }}<ScreenshotChrome
     />{/await}{/if}
 {#if tabs.profile()?.id}
-  <DownloadIndicator profile={tabs.profile()!.id}>
+  <DownloadIndicator profile={tabs.profile()!.id} onviewall={openDownloads}>
     {#snippet prompt()}
       {#if tabs.activeTab()?.page_request?.kind === "download"}
         {#await loadDownloadRequestOverlay() then { default: DownloadRequestOverlay }}

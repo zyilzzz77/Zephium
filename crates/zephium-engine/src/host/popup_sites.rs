@@ -76,6 +76,14 @@ impl ViewPopupPolicy {
             .set(Some((view.hwnd(), view.webview().as_raw())));
     }
 
+    /// Whether the middle button asked for this request.
+    #[cfg(target_os = "windows")]
+    pub(super) fn middle_clicked(&self) -> bool {
+        self.windows_opener
+            .get()
+            .is_some_and(|(hwnd, _)| crate::platform::imp::middle_click::pending(hwnd))
+    }
+
     #[cfg(target_os = "windows")]
     pub(super) fn apply_click_disposition(
         &self,

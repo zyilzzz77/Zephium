@@ -252,7 +252,7 @@ pub(super) fn use_entry(service: &Service, id: &str, paste: bool) -> ClipboardUs
         return ClipboardUse::Failed;
     };
     let written = match (&entry.text, &entry.record.image_file) {
-        (Some(text), _) => windows::write(&Content::Text(text)),
+        (Some(text), _) => windows::write(&Content::Text(text), false),
         (None, Some(file)) => {
             let Some(png) = service.history.picture(file) else {
                 return ClipboardUse::Failed;
@@ -260,10 +260,13 @@ pub(super) fn use_entry(service: &Service, id: &str, paste: bool) -> ClipboardUs
             let Some(dib) = picture::dib_of(&png) else {
                 return ClipboardUse::Failed;
             };
-            windows::write(&Content::Picture {
-                png: &png,
-                dib: &dib,
-            })
+            windows::write(
+                &Content::Picture {
+                    png: &png,
+                    dib: &dib,
+                },
+                false,
+            )
         }
         (None, None) => Err(Skip::Unsupported),
     };
@@ -280,6 +283,67 @@ pub(super) fn use_entry(service: &Service, id: &str, paste: bool) -> ClipboardUs
         ClipboardUse::Pasted
     } else {
         ClipboardUse::Copied
+    }
+}
+
+/// Puts one file on the clipboard, for the person to paste where it belongs.
+/// The history leaves it out: what it lists is what was copied, not files
+/// the browser itself hands over.
+pub(crate) fn put_file(path: &std::path::Path) -> bool {
+    let Some(path) = crate::media::plain_windows_path(path) else {
+        return false;
+    };
+    crate::file_handoff::windows::drop_files(&path)
+        .is_some_and(|list| windows::write(&Content::File(&list), false).is_ok())
+}
+
+/// Puts a picture of a page on the clipboard. One of a private page asks
+/// every clipboard history, Windows' own included, to leave it out.
+pub(crate) fn put_picture(png: &[u8], private: bool) -> bool {
+    picture::dib_of(png)
+        .is_some_and(|dib| windows::write(&Content::Picture { png, dib: &dib }, private).is_ok())
+}
+
+/// Lists a picture taken of a regular page in the history, while the person
+/// keeps one. The page is named by its host alone; the caller answers for it
+/// not being private.
+pub(crate) fn keep_screenshot(
+    png: &[u8],
+    storage_profile: zephium_core::ids::ProfileId,
+    url: &str,
+) -> bool {
+    let Some(service) = super::SERVICE.get() else {
+        return false;
+    };
+    let settings = service.settings();
+    if !settings.enabled {
+        return false;
+    }
+    let source = if settings.record_source {
+        let mut source = source::zephium(
+            Some(storage_profile),
+            &Front {
+                page: Some((storage_profile, url.to_owned(), String::new())),
+                own_page: None,
+            },
+        );
+        source.site_title = None;
+        source
+    } else {
+        ClipboardSource::default()
+    };
+    let kept = picture::decode_file(png)
+        .and_then(picture::prepare)
+        .and_then(|picture| service.history.keep_picture(&picture, source, now_ms()));
+    match kept {
+        Ok(()) => {
+            service.changed();
+            true
+        }
+        Err(skip) => {
+            note(format_args!("screenshot not kept: {}", skip.code()));
+            false
+        }
     }
 }
 

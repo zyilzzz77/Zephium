@@ -307,7 +307,8 @@ impl Accelerator {
     /// are held to the same rule except for the few bare keys they declare.
     pub fn bindable(&self, platform: Platform) -> Result<(), AcceleratorError> {
         let function = matches!(self.key, Key::Function(_));
-        // Alt+Left, Alt+Right, Alt+Home, Alt+D and Alt+V are the browser's own
+        // Alt+Left, Alt+Right, Alt+Home, Alt+D, Alt+V and, for a screenshot,
+        // Alt+Shift+S are the browser's own
         // keys on Windows and Linux. Without Control they are not AltGr, and
         // no text field gives them a meaning. Option+Arrow moves by word and
         // Option with a letter types a character on macOS, so these stay
@@ -315,11 +316,14 @@ impl Accelerator {
         let alt_browser_key = platform == Platform::Other
             && self.alt
             && !self.ctrl
-            && !self.shift
-            && matches!(
-                self.key,
-                Key::Left | Key::Right | Key::Home | Key::Letter(b'D' | b'V')
-            );
+            && if self.shift {
+                self.key == Key::Letter(b'S')
+            } else {
+                matches!(
+                    self.key,
+                    Key::Left | Key::Right | Key::Home | Key::Letter(b'D' | b'V')
+                )
+            };
         if !self.has_primary(platform) && !function && !alt_browser_key {
             return Err(AcceleratorError::Unbindable);
         }
@@ -476,6 +480,11 @@ mod tests {
         assert_eq!(parse("Alt+Left", other).bindable(other), Ok(()));
         assert_eq!(parse("Alt+Home", other).bindable(other), Ok(()));
         assert_eq!(parse("Alt+D", other).bindable(other), Ok(()));
+        assert_eq!(parse("Alt+Shift+S", other).bindable(other), Ok(()));
+        assert_eq!(
+            parse("Alt+S", other).bindable(other),
+            Err(AcceleratorError::Unbindable)
+        );
         assert_eq!(
             parse("Alt+D", mac).bindable(mac),
             Err(AcceleratorError::Unbindable)

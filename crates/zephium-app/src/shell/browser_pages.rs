@@ -326,6 +326,7 @@ impl Shell {
             );
         }
         self.project_browser_page();
+        self.settle_peek();
         // NativeDispatch is scheduling admission, not proof of completed native geometry.
         operation_result(
             OperationOutcome::Deferred,

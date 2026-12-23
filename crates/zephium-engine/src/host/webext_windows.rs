@@ -1574,6 +1574,9 @@ mod clipboard_qualification;
 #[path = "media_grabber_windows_qualification.rs"]
 mod media_grabber_qualification;
 #[cfg(test)]
+#[path = "peek_windows_qualification.rs"]
+mod peek_qualification;
+#[cfg(test)]
 #[path = "webext_windows_qualification.rs"]
 mod qualification;
 

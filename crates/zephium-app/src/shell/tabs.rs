@@ -953,6 +953,11 @@ impl Shell {
         foreground: bool,
         adoption: zephium_core::ports::engine::NativeTabAdoption,
     ) {
+        // A pop-up that needs its opener, as a sign-in does, gets a real tab
+        // for one: the preview becomes that tab and the pop-up joins it.
+        if self.peek_showing(source).is_some() {
+            let _ = self.promote_peek(false);
+        }
         if self.mini_window_of(source).is_some() {
             self.adopt_linked_mini(source, child, foreground, adoption);
             return;

@@ -488,6 +488,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         other_only("Alt+V"),
         Group::Window,
     ),
+    command(
+        "screenshot.show",
+        "Take Screenshot",
+        other_only("Alt+Shift+S"),
+        Group::Window,
+    ),
     command("browser.tasks", "Show All Tasks", Keys::NONE, Group::Window),
     command("browser.notes", "Show All Notes", Keys::NONE, Group::Window),
     command("browser.time", "Show Time", Keys::NONE, Group::Window),
@@ -679,8 +685,9 @@ pub const REGISTRY: &[CommandSpec] = &[
 /// Commands only macOS carries out. WebView2 offers saved passwords itself
 /// as a field takes focus, so Windows has nothing to open.
 const MAC_ONLY: &[&str] = &["page.autofillPassword"];
-/// Clipboard history listens to the Windows clipboard.
-const OTHER_ONLY: &[&str] = &["clipboard.show"];
+/// Clipboard history listens to the Windows clipboard, and a screenshot asks
+/// WebView2 for the page's picture.
+const OTHER_ONLY: &[&str] = &["clipboard.show", "screenshot.show"];
 
 fn exists_on(id: &str, platform: Platform) -> bool {
     match platform {

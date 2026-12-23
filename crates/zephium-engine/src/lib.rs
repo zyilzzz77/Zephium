@@ -122,7 +122,16 @@ pub fn set_reduce_motion(_reduce: bool) {}
 pub use host::smooth_scroll::SmoothScroll;
 
 #[cfg(target_os = "windows")]
+pub use host::peek::set_peek_menu_label;
+pub use host::peek::{set_peek_trigger, PeekTrigger};
+/// The key command a link preview's page answers Escape with.
+pub const PEEK_CLOSE_COMMAND: &str = "peek.close";
+
+#[cfg(target_os = "windows")]
 pub use host::clipboard::PageProcess;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod page_shot;
+pub use page_shot::{PageShot, ShotArea, MAX_SHOT_BYTES, MAX_SHOT_SIDE};
 
 /// The smooth-scroll settings page views are built with.
 pub fn smooth_scroll() -> SmoothScroll {
@@ -1367,6 +1376,7 @@ impl RetirementGate {
             | event @ EngineEvent::NativeTabOpened { id, .. }
             | event @ EngineEvent::LinkedDownloadStarted { id }
             | event @ EngineEvent::NewWindowRequested { id, .. }
+            | event @ EngineEvent::LinkPeekRequested { id, .. }
             | event @ EngineEvent::DownloadRequested { id, .. }
             | event @ EngineEvent::Captured { id, .. }
             | event @ EngineEvent::HtmlExtracted { id, .. }
@@ -2251,6 +2261,20 @@ impl WebviewEngine {
     pub fn page_process(&self, id: u32, done: impl FnOnce(Option<PageProcess>) + Send + 'static) {
         let _ = self.run(move || {
             let _ = host::try_with(move |host| done(host.page_process(id)));
+        });
+    }
+
+    /// Takes a picture of page `tab` while it is on screen. `done` hears None
+    /// when it is not, and is dropped unheard when the engine is gone.
+    #[cfg(target_os = "windows")]
+    pub fn page_shot(
+        &self,
+        tab: ItemId,
+        area: ShotArea,
+        done: impl FnOnce(Option<PageShot>) + Send + 'static,
+    ) {
+        let _ = self.run(move || {
+            let _ = host::try_with(move |host| host.page_shot(tab, area, Box::new(done)));
         });
     }
 
@@ -3597,6 +3621,20 @@ impl Engine for WebviewEngine {
 
     fn hosts_mini_windows(&self) -> bool {
         cfg!(any(target_os = "macos", target_os = "windows"))
+    }
+
+    fn hosts_peek(&self) -> bool {
+        cfg!(target_os = "windows")
+    }
+
+    fn float_window(&self, window: WindowId) -> NativeDispatch {
+        NativeDispatch::from_scheduled(self.run(move || {
+            let _ = host::try_with(move |host| {
+                if !host.float_window(window) {
+                    eprintln!("engine: a link preview had no place of its own");
+                }
+            });
+        }))
     }
 
     fn focus_page(&self, id: ItemId) -> NativeDispatch {

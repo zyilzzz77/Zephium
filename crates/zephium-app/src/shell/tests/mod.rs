@@ -907,6 +907,14 @@ impl Engine for FakeEngine {
         self.hosts_mini_windows
             .load(std::sync::atomic::Ordering::Acquire)
     }
+    fn hosts_peek(&self) -> bool {
+        self.hosts_mini_windows
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn float_window(&self, window: WindowId) -> NativeDispatch {
+        self.log(format!("float@{window}"));
+        self.native_admission()
+    }
     fn release_window(&self, window: WindowId) -> NativeDispatch {
         self.log(format!("release@{window}"));
         self.native_admission()
@@ -2428,6 +2436,7 @@ fn apply_projection(view: &mut ItemsState, p: Projection) {
         Projection::MiniOpened(_)
         | Projection::Mini(_)
         | Projection::MiniClosed(_)
+        | Projection::Peek(_)
         | Projection::ExternalTabsOpened => {}
     }
 }
@@ -2773,6 +2782,7 @@ mod onboarding;
 mod operations;
 mod page_permissions;
 mod page_source;
+mod peek;
 mod persistence;
 mod presentation;
 mod private;

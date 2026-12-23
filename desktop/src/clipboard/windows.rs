@@ -21,6 +21,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
+use windows::Win32::System::Ole::DROPEFFECT_COPY;
 use windows::Win32::System::Threading::{
     GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -329,7 +330,25 @@ pub(super) fn read(expected: u32) -> Result<Payload, Skip> {
 
 pub(super) enum Content<'a> {
     Text(&'a str),
-    Picture { png: &'a [u8], dib: &'a [u8] },
+    Picture {
+        png: &'a [u8],
+        dib: &'a [u8],
+    },
+    /// A file, as Explorer copies one: the list of its path alone.
+    File(&'a [u8]),
+}
+
+/// Asks every clipboard history, this one and Windows' own, to leave the copy
+/// out, and Windows not to send it to the person's other devices.
+fn give_private() -> bool {
+    let no = 0_u32.to_le_bytes();
+    let excluded = give(
+        registered(w!("ExcludeClipboardContentFromMonitorProcessing")),
+        &[1],
+    );
+    let kept_out = give(registered(w!("CanIncludeInClipboardHistory")), &no);
+    let kept_here = give(registered(w!("CanUploadToCloudClipboard")), &no);
+    excluded && kept_out && kept_here
 }
 
 fn give(format: u32, bytes: &[u8]) -> bool {
@@ -354,15 +373,21 @@ fn give(format: u32, bytes: &[u8]) -> bool {
     }
 }
 
-/// Replaces the clipboard with an entry, marked as the history's own.
-pub(super) fn write(content: &Content<'_>) -> Result<(), Skip> {
+/// Replaces the clipboard with an entry, marked as the history's own. A
+/// `private` one is on no history's record.
+pub(super) fn write(content: &Content<'_>, private: bool) -> Result<(), Skip> {
     // The clipboard needs an owner to be filled.
     let window = MessageWindow::new().map_err(|_| Skip::Busy)?;
     let clipboard = Open::new(Some(window.0))?;
     // SAFETY: the clipboard is open for this thread's window.
     unsafe { EmptyClipboard() }.map_err(|_| Skip::Busy)?;
     // The mark goes first: a monitor must never see the content without it.
-    let marked = give(own_mark(), &[1]);
+    let marked = give(own_mark(), &[1]) && (!private || give_private());
+    if !marked {
+        // SAFETY: as above. Nothing is offered that could be recorded.
+        let _ = unsafe { EmptyClipboard() };
+        return Err(Skip::Busy);
+    }
     let given = match content {
         Content::Text(text) => {
             let units: Vec<u8> = text
@@ -377,9 +402,14 @@ pub(super) fn write(content: &Content<'_>) -> Result<(), Skip> {
             let png = give(registered(w!("PNG")), png);
             give(CF_DIB, dib) || png
         }
+        Content::File(list) => {
+            // Pasting copies the file; it is never moved from where it is.
+            let copy = DROPEFFECT_COPY.0.to_le_bytes();
+            give(CF_HDROP, list) && give(registered(w!("Preferred DropEffect")), &copy)
+        }
     };
     drop(clipboard);
-    (marked && given).then_some(()).ok_or(Skip::Busy)
+    given.then_some(()).ok_or(Skip::Busy)
 }
 
 // ── Programs ────────────────────────────────────────────────────────────
@@ -813,7 +843,7 @@ mod tests {
         assert_eq!(read(first).err(), Some(Skip::Changed));
 
         // The history's own writing is heard and left alone, in both forms.
-        assert!(write(&Content::Text("dari riwayat")).is_ok());
+        assert!(write(&Content::Text("dari riwayat"), false).is_ok());
         assert_eq!(read(next()).err(), Some(Skip::Own));
         let picture = super::super::picture::prepare(image::DynamicImage::new_rgb8(8, 6)).unwrap();
         let dib = super::super::picture::dib_of(&picture.png).unwrap();
@@ -821,7 +851,7 @@ mod tests {
             png: &picture.png,
             dib: &dib,
         };
-        assert!(write(&both).is_ok());
+        assert!(write(&both, false).is_ok());
         assert_eq!(read(next()).err(), Some(Skip::Own));
         assert!(available(registered(w!("PNG"))) && available(CF_DIB));
 

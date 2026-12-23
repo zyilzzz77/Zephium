@@ -57,6 +57,30 @@ pub(super) struct MiniWindow {
     /// The page takes the keyboard once its view is laid out, so a window
     /// that opens can be scrolled and typed into at once.
     focus_pending: std::cell::Cell<bool>,
+    /// Set for a link preview, which lies over a tab in the main window.
+    peek: Option<super::peek::PeekOrigin>,
+}
+
+impl MiniWindow {
+    pub(super) fn peek(&self) -> Option<&super::peek::PeekOrigin> {
+        self.peek.as_ref()
+    }
+
+    /// A preview over `peek`'s tab, laid out from the start.
+    pub(super) fn preview(space: SpaceId, page: ItemId, peek: super::peek::PeekOrigin) -> Self {
+        Self {
+            space,
+            page,
+            attached: true,
+            pinned: false,
+            focus_pending: std::cell::Cell::new(true),
+            peek: Some(peek),
+        }
+    }
+
+    pub(super) fn space(&self) -> SpaceId {
+        self.space
+    }
 }
 
 #[derive(Debug, Default)]
@@ -130,6 +154,10 @@ impl Shell {
     /// mini window of its own, in the same profile, so the person's place in
     /// the main window stays as it was. `false` when none can open.
     pub(super) fn open_linked_mini(&mut self, source: ItemId, url: &str) -> bool {
+        // A preview's links stay in the preview.
+        if let Some(window) = self.peek_showing(source) {
+            return self.navigate_mini(window, url);
+        }
         let Some((profile, space)) = self.mini_origin(source) else {
             return false;
         };
@@ -277,6 +305,7 @@ impl Shell {
                 attached: false,
                 pinned: false,
                 focus_pending: std::cell::Cell::new(true),
+                peek: None,
             },
         );
         (self.emit)(Projection::MiniOpened(zephium_ipc::MiniOpenedView {
@@ -377,7 +406,13 @@ impl Shell {
                         .unwrap_or(win.profile),
                 )
         });
-        let region = mini_page_region(win.size);
+        let (page, region) = match &mini.peek {
+            None => (page, mini_page_region(win.size)),
+            Some(peek) => match self.settle_peek_layout(peek) {
+                Some(layout) => (page, layout.page),
+                None => (None, Rect::default()),
+            },
+        };
         let dispatch = match page {
             Some(id) => {
                 self.engine
@@ -404,7 +439,22 @@ impl Shell {
             self.record_tab_projection_revision(id, &view.projection_revision);
             Some(view)
         });
-        (self.emit)(Projection::Mini(self.mini_view(window, tab)));
+        self.emit_mini(window, tab);
+    }
+
+    /// Sends a mini window's page to the chrome that shows it: its own
+    /// toolbar, or the main window for a link preview.
+    pub(super) fn emit_mini(&self, window: WindowId, tab: Option<zephium_ipc::TabView>) {
+        let view = self.mini_view(window, tab);
+        let peek = self
+            .mini
+            .windows
+            .get(&window)
+            .and_then(|mini| mini.peek.as_ref());
+        (self.emit)(match peek {
+            Some(peek) => Projection::Peek(Some(peek.view(view))),
+            None => Projection::Mini(view),
+        });
     }
 
     pub(super) fn mini_view(
@@ -477,7 +527,26 @@ impl Shell {
         let Some(page) = self.mini.windows.get(&window).map(|mini| mini.page) else {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         };
+        if self.peek_window() == Some(window) {
+            match action {
+                crate::MiniAction::OpenInMain | crate::MiniAction::OpenInSpace(_) => {
+                    return self.promote_peek(false);
+                }
+                crate::MiniAction::OpenInSplit => return self.promote_peek(true),
+                crate::MiniAction::KeepOnTop(_) | crate::MiniAction::Unbuilt => {
+                    return operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::UnsupportedCommand,
+                    );
+                }
+                _ => {}
+            }
+        }
         match action {
+            crate::MiniAction::OpenInSplit => operation_result(
+                OperationOutcome::Rejected,
+                OperationReason::UnsupportedCommand,
+            ),
             crate::MiniAction::Close => self.close_mini(window),
             crate::MiniAction::OpenInMain => self.open_mini_in_main(window, None),
             crate::MiniAction::OpenInSpace(space) => self.open_mini_in_main(window, Some(space)),
@@ -568,10 +637,15 @@ impl Shell {
             native = self.commit(effects);
         }
         let _ = self.engine.release_window(window);
-        (self.emit)(Projection::MiniClosed(zephium_ipc::MiniClosedView {
-            window,
-            reveal_main: false,
-        }));
+        if let Some(peek) = &mini.peek {
+            (self.emit)(Projection::Peek(None));
+            self.return_from_peek(peek);
+        } else {
+            (self.emit)(Projection::MiniClosed(zephium_ipc::MiniClosedView {
+                window,
+                reveal_main: false,
+            }));
+        }
         mutation_result(native)
     }
 

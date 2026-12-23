@@ -246,8 +246,17 @@ pub(crate) fn windows_shell_path(path: &std::path::Path, reveal: bool) -> bool {
     opened
 }
 
+/// `path` without the prefix other programs may not read.
 #[cfg(target_os = "windows")]
-fn windows_shell_wide(path: &std::path::Path) -> Option<Vec<u16>> {
+pub(crate) fn plain_windows_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut wide = windows_shell_wide(path)?;
+    wide.pop();
+    Some(std::ffi::OsString::from_wide(&wide).into())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_shell_wide(path: &std::path::Path) -> Option<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
     if wide.is_empty() || wide.len() > 32766 || wide.contains(&0) {
@@ -365,6 +374,20 @@ fn resolve(
         };
         // Deleting an entry must not leave its picture in the cache.
         let mut reply = respond(200, bytes, "image/png");
+        reply.headers_mut().insert(
+            "Cache-Control",
+            tauri::http::HeaderValue::from_static("private, no-store"),
+        );
+        return reply;
+    }
+    if let Some(rest) = path.strip_prefix("screenshot/") {
+        let Some(bytes) = super::screenshot::serve(rest) else {
+            return respond(404, Vec::new(), "text/plain");
+        };
+        let Some(mime) = sniff_image(&bytes) else {
+            return respond(404, Vec::new(), "text/plain");
+        };
+        let mut reply = respond(200, bytes, mime);
         reply.headers_mut().insert(
             "Cache-Control",
             tauri::http::HeaderValue::from_static("private, no-store"),

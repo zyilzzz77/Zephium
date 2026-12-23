@@ -570,6 +570,9 @@ impl EngineHost {
                 );
             }
         });
+        if self.floating.contains(&window) {
+            stage.float();
+        }
         self.stages.insert(window, stage.clone());
         Some(stage)
     }
@@ -698,6 +701,23 @@ impl EngineHost {
     /// until then it is kept, hidden, by the main window, so it never goes
     /// with the native window it was shown in.
     pub(crate) fn release_window(&mut self, window: WindowId) {
+        #[cfg(target_os = "windows")]
+        if self.floating.remove(&window) {
+            // The preview's page is already under the main window: it is only
+            // hidden, until a tab takes it or its view ends.
+            if let Some(stage) = self.stages.remove(&window) {
+                let hidden = stage.attached_items();
+                for id in &hidden {
+                    stage.remove_view(*id);
+                    if let Some(view) = self.views.get(id) {
+                        let _ = view.set_visible(false);
+                    }
+                }
+                stage.settle_pages_beneath();
+            }
+            self.window_parents.insert(window, None);
+            return;
+        }
         if !self
             .window_parents
             .get(&window)

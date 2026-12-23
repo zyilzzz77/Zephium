@@ -263,6 +263,12 @@ pub enum DownloadCall {
     Reveal {
         id: String,
     },
+    // Where a finished download's file is, once it is still the one saved.
+    // Only the desktop sends it; a frame cannot, nor is it told a path.
+    #[serde(skip)]
+    Locate {
+        id: String,
+    },
     Forget {
         id: String,
     },
@@ -298,6 +304,7 @@ impl DownloadCall {
             | Self::Discard { id }
             | Self::Open { id }
             | Self::Reveal { id }
+            | Self::Locate { id }
             | Self::Forget { id } => canonical_id(id),
             Self::ClearSince { since } => *since > 0,
             _ => true,
@@ -574,6 +581,10 @@ pub enum DownloadResponse {
     },
     Accepted,
     Applied,
+    #[serde(skip)]
+    Located {
+        path: PathBuf,
+    },
     Error {
         error: DownloadError,
     },

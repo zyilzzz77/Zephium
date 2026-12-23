@@ -25,6 +25,8 @@ use crate::{authorize, emit_to_privileged, shutdown_started, CallerPolicy};
 const LABEL_PREFIX: &str = "mini-";
 pub(crate) const EVENT_MINI: &str = "zephium:mini";
 const EVENT_MINI_PRESENTATION: &str = "zephium:mini-presentation";
+pub(crate) const EVENT_PEEK: &str = "zephium:peek";
+const PEEK_TRIGGER: &str = "peek.trigger";
 /// Space menu items: `mini.space=<window>:<space>`.
 const SPACE_MENU: &str = "mini.space=";
 /// How far each further open mini window steps from the last, so a new one
@@ -77,7 +79,7 @@ enum Routed {
 
 fn routed(id: &str) -> Option<Routed> {
     Some(match zephium_core::commands::runs_as(id) {
-        "tab.close" => Routed::Act(MiniAction::Close),
+        "tab.close" | zephium_engine::PEEK_CLOSE_COMMAND => Routed::Act(MiniAction::Close),
         "nav.reload" | "nav.hardReload" => Routed::Act(MiniAction::Reload),
         "nav.back" => Routed::Act(MiniAction::Back),
         "nav.forward" => Routed::Act(MiniAction::Forward),
@@ -96,7 +98,14 @@ fn routed(id: &str) -> Option<Routed> {
 /// the command never falls through to the main window.
 pub(crate) fn route(app: &tauri::AppHandle, id: &str) -> Option<OperationAdmission> {
     let route = routed(id)?;
-    let window = focused(app)?;
+    let window = focused(app).or_else(|| {
+        // A link preview takes the keys of the window it lies in.
+        let preview = previewed()?;
+        app.get_webview_window(crate::MAIN_LABEL)?
+            .is_focused()
+            .unwrap_or(false)
+            .then_some(preview)
+    })?;
     Some(carry_out(app, window, route))
 }
 
@@ -629,15 +638,26 @@ pub(crate) fn apply_presentation(
     presentation: ChromePresentation,
     done: ChromePresentationCallback,
 ) -> ChromePresentationDispatch {
+    let Some(toolbar) = app.get_webview_window(&label(window)) else {
+        return ChromePresentationDispatch::Rejected;
+    };
+    verify_presentation(&toolbar, window, presentation, done)
+}
+
+/// The barrier itself, in the chrome that shows the page's bar: a mini
+/// window's toolbar, or the main window for a link preview.
+pub(crate) fn verify_presentation(
+    toolbar: &WebviewWindow,
+    window: u64,
+    presentation: ChromePresentation,
+    done: ChromePresentationCallback,
+) -> ChromePresentationDispatch {
     if presentation.tab.id != presentation.id.to_string()
         || presentation.tab.url.as_deref() != Some(presentation.url.as_str())
         || presentation.active != Some(presentation.id)
     {
         return ChromePresentationDispatch::Rejected;
     }
-    let Some(toolbar) = app.get_webview_window(&label(window)) else {
-        return ChromePresentationDispatch::Rejected;
-    };
     let (Ok(event), Ok(payload)) = (
         serde_json::to_string(EVENT_MINI_PRESENTATION),
         serde_json::to_string(&presentation.tab),
@@ -692,6 +712,89 @@ pub(crate) fn apply_presentation(
         Ok(()) => ChromePresentationDispatch::Scheduled,
         Err(_) => ChromePresentationDispatch::Rejected,
     }
+}
+
+/// The window of the link preview open now.
+static PREVIEW: Mutex<Option<u64>> = Mutex::new(None);
+
+fn previewed() -> Option<u64> {
+    *PREVIEW
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Shows, moves or takes away the link preview in the main window. Its page
+/// answers the same keys as a mini window's.
+pub(crate) fn project_peek(app: &tauri::AppHandle, view: Option<&zephium_ipc::PeekView>) {
+    let now = view.map(|view| view.mini.window);
+    let before = std::mem::replace(
+        &mut *PREVIEW
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        now,
+    );
+    {
+        let mut views = views();
+        let views = views.get_or_insert_with(Default::default);
+        if let Some(gone) = before.filter(|before| now != Some(*before)) {
+            views.remove(&gone);
+        }
+        if let Some(view) = view {
+            views.insert(view.mini.window, (view.mini.clone(), false));
+        }
+    }
+    emit_to_privileged(app, crate::MAIN_LABEL, EVENT_PEEK, &view);
+}
+
+/// What the preview's bar may ask of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PeekIntent {
+    Back,
+    Forward,
+    Reload,
+    OpenAsTab,
+    OpenInSplit,
+    Close,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn peek_action(caller: WebviewWindow, action: PeekIntent) -> OperationAdmission {
+    if !authorize(&caller, CallerPolicy::Main, "peek_action") {
+        return crate::ui_admission(false);
+    }
+    let Some(window) = previewed() else {
+        return crate::ui_admission(false);
+    };
+    let action = match action {
+        PeekIntent::Back => MiniAction::Back,
+        PeekIntent::Forward => MiniAction::Forward,
+        PeekIntent::Reload => MiniAction::Reload,
+        PeekIntent::OpenAsTab => MiniAction::OpenInMain,
+        PeekIntent::OpenInSplit => MiniAction::OpenInSplit,
+        PeekIntent::Close => MiniAction::Close,
+    };
+    act(caller.app_handle(), window, action)
+}
+
+/// Follows the preference that says which held key opens a preview.
+pub(crate) fn peek_preference_changed(key: &str, value: &str) {
+    if key == PEEK_TRIGGER {
+        zephium_engine::set_peek_trigger(zephium_engine::PeekTrigger::parse(Some(value)));
+    }
+}
+
+/// Names the page menu's item in the interface's language, and reads which
+/// key opens a preview.
+pub(crate) fn init_peek(trigger: Option<String>) {
+    zephium_engine::set_peek_trigger(zephium_engine::PeekTrigger::parse(trigger.as_deref()));
+    name_peek_menu();
+}
+
+pub(crate) fn name_peek_menu() {
+    #[cfg(target_os = "windows")]
+    zephium_engine::set_peek_menu_label(crate::menu_text::label("Peek Link"));
 }
 
 /// What a mini window's toolbar may ask of its page or its window.

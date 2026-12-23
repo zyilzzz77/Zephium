@@ -470,6 +470,7 @@ impl Shell {
                 }
             }
             EngineEvent::NewWindowRequested { id, url } => self.open_linked_tab(id, &url),
+            EngineEvent::LinkPeekRequested { id, url } => self.open_peek(id, &url),
             EngineEvent::WorkPageFavicon {
                 profile,
                 page_url,
@@ -904,6 +905,7 @@ impl Shell {
             | EngineEvent::NativeTabOpened { id, .. }
             | EngineEvent::LinkedDownloadStarted { id }
             | EngineEvent::NewWindowRequested { id, .. }
+            | EngineEvent::LinkPeekRequested { id, .. }
             | EngineEvent::DownloadRequested { id, .. }
             | EngineEvent::ViewCreationFailed { id }
             | EngineEvent::Crashed { id }

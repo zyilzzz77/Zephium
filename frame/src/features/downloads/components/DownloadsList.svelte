@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import {
     Cancel01Icon,
+    Copy01Icon,
     Delete02Icon,
     Download04Icon,
     FolderOpenIcon,
@@ -14,7 +15,13 @@
     finished,
     formatDownloadBytes,
   } from "$domain/downloads";
-  import type { DownloadError, DownloadState, DownloadView } from "$shared/ipc/bindings";
+  import type {
+    DownloadError,
+    DownloadState,
+    DownloadView,
+    HandoffFile,
+    HandoffOutcome,
+  } from "$shared/ipc/bindings";
   import { IS_MAC } from "$shared/platform";
   import Button from "$shared/ui/Button";
   import EmptyState from "$shared/ui/EmptyState";
@@ -22,6 +29,8 @@
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
+  import { copyFile, fileDrag } from "$session/file-handoff";
+  import * as notices from "$session/notice.svelte";
   import FileGlyph from "./FileGlyph.svelte";
   import { prism } from "../lib/prism.svelte";
   import { TransferRate, transferLine } from "../lib/transfer";
@@ -99,6 +108,17 @@
       !session.error &&
       !session.cleanup.error,
   );
+
+  const fileOf = (entry: DownloadView): HandoffFile => ({
+    kind: "download",
+    profile,
+    id: entry.id,
+  });
+  function handedOver(outcome: HandoffOutcome) {
+    if (outcome === "copied") notices.show(m.file_copied(), "download");
+    else if (outcome === "missing") notices.show(m.file_missing(), "download");
+    else if (outcome === "failed") notices.show(m.file_handoff_failed(), "download");
+  }
 
   function hostOf(source: string) {
     try {
@@ -199,6 +219,8 @@
                 type="button"
                 class="body"
                 aria-label={m.download_open_named({ name: entry.filename })}
+                title={m.file_drag_hint()}
+                use:fileDrag={{ file: fileOf(entry), onend: handedOver }}
                 disabled={session.busy}
                 onclick={() => void session.perform({ kind: "open", id: entry.id })}
               >
@@ -283,6 +305,12 @@
                   onclick={() => void session.perform({ kind: "cancel", id: entry.id })}
                 />{/if}
               {#if entry.state === "completed"}<IconButton
+                  icon={Copy01Icon}
+                  label={m.file_copy_named({ name: entry.filename })}
+                  size={15}
+                  buttonSize={26}
+                  onclick={() => void copyFile(fileOf(entry)).then(handedOver)}
+                /><IconButton
                   icon={FolderOpenIcon}
                   label={m.download_reveal()}
                   size={15}

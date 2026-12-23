@@ -59,6 +59,7 @@ mod page_permissions;
     any(target_os = "macos", target_os = "windows")
 ))]
 pub(crate) mod page_reader;
+pub(crate) mod peek;
 mod permits;
 mod popup_sites;
 #[cfg(any(target_os = "windows", test))]
@@ -737,6 +738,10 @@ pub(crate) struct EngineHost {
     // `None` is a window that was released and may not have a stage again.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     window_parents: HashMap<WindowId, Option<ParentHandle>>,
+    // Windows without a native one of their own whose page lies over the
+    // main window's pages: link previews.
+    #[cfg(target_os = "windows")]
+    floating: HashSet<WindowId>,
     #[cfg(not(target_os = "macos"))]
     stages: HashMap<WindowId, crate::platform::imp::Stage>,
     // Native callback admission failure, exhausted stage retries, or

@@ -27,6 +27,7 @@ mod https_first;
 mod media;
 mod mini;
 mod network;
+mod peek;
 pub use mini::{
     admitted_mini_size, MAX_MINI_WINDOWS, MINI_PAGE_INSET, MINI_TOOLBAR_HEIGHT,
     MINI_WINDOW_MIN_SIZE, MINI_WINDOW_SIZE,

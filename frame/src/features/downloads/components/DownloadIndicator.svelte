@@ -4,18 +4,34 @@
     Alert02Icon,
     ArrowUpRight01Icon,
     Cancel01Icon,
+    Copy01Icon,
     Download01Icon,
     FolderOpenIcon,
     PauseIcon,
+    PlayIcon,
     Tick02Icon,
   } from "@hugeicons/core-free-icons";
-  import { commands, type DownloadCall, type DownloadIndicatorEntry } from "$shared/ipc/bindings";
+  import {
+    commands,
+    type DownloadCall,
+    type DownloadIndicatorEntry,
+    type HandoffFile,
+    type HandoffOutcome,
+    type PrismJobAction,
+  } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
   import { preferences } from "$domain/preferences";
   import { formatDownloadBytes } from "$domain/downloads";
-  import { IS_WINDOWS } from "$shared/platform";
+  import { keymap } from "$domain/keymap";
+  import { acceleratorKeys } from "$shared/lib/accelerator";
+  import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
+  import { copyFile, fileDrag } from "$session/file-handoff";
+  import * as notices from "$session/notice.svelte";
+  import FileGlyph from "./FileGlyph.svelte";
+  import Thumbnail from "./Thumbnail.svelte";
+  import { siteName } from "../lib/prism.svelte";
   import {
     formatIndicatorMeta,
     indicatorPercent,
@@ -30,7 +46,11 @@
   /** The floating download pill over page views. Native clips the chrome
    *  WebView to the rectangles this component reports, so the pill stays
    *  above WebView2 while clicks outside it reach the page untouched. */
-  let { profile, prompt }: { profile: string; prompt?: Snippet } = $props();
+  let {
+    profile,
+    prompt,
+    onviewall,
+  }: { profile: string; prompt?: Snippet; onviewall?: () => void } = $props();
 
   type Display = "hidden" | "idle" | "downloading" | "completed" | "failed";
   type PillState =
@@ -117,7 +137,8 @@
       // Keep the last snapshot; the next event or poll retries.
     } finally {
       refreshing = false;
-      if (refreshAgain && !disposed && started === generation) {
+      // Also when the profile changed meanwhile: that is what asked again.
+      if (refreshAgain && !disposed) {
         refreshAgain = false;
         void refresh();
       }
@@ -145,6 +166,16 @@
     disposed = false;
     let cancelled = false;
     let stop: (() => void) | undefined;
+    let stopJobs: (() => void) | undefined;
+    // The download manager's files are in the same list.
+    void events.prismJobChanged
+      .listen(() => {
+        if (!cancelled) void refresh();
+      })
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else stopJobs = unlisten;
+      });
     void (async () => {
       try {
         const unlisten = await events.downloadsChanged.listen(({ payload }) => {
@@ -161,6 +192,7 @@
     return () => {
       cancelled = true;
       stop?.();
+      stopJobs?.();
       if (generation === myGeneration) generation++;
       snapshot = null;
       holdExpiredKey = null;
@@ -235,7 +267,7 @@
   $effect(() => {
     const key = settledKey;
     const duration = holdDuration;
-    const paused = hovered || panelPinned || focused;
+    const paused = hovered || panelPinned || focused || handing;
     const ago = snapshot?.settled_ago_ms ?? 0;
     if (holdTimer !== undefined) {
       clearTimeout(holdTimer);
@@ -453,6 +485,9 @@
     );
   }
 
+  /** The list stays while a file of it is on its way out. */
+  let handing = $state(false);
+
   // --- Interaction.
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   function enter() {
@@ -469,7 +504,9 @@
       hovered = false;
     }, HOVER_CLOSE_MS);
   }
-  let open = $derived(shown && !leaving && display !== "hidden" && (hovered || panelPinned));
+  let open = $derived(
+    shown && !leaving && display !== "hidden" && (hovered || panelPinned || handing),
+  );
 
   function togglePanel() {
     panelPinned = !panelPinned;
@@ -501,6 +538,66 @@
     } finally {
       actionBusy = false;
     }
+  }
+
+  /** What a row's button does, asked of whoever downloads the file. */
+  type RowAction = "pause" | "resume" | "cancel" | "open" | "reveal";
+  const PRISM_ACTIONS: Record<RowAction, PrismJobAction> = {
+    pause: "pause",
+    resume: "resume",
+    cancel: "cancel",
+    open: "open_file",
+    reveal: "show_in_folder",
+  };
+  async function actOn(entry: DownloadIndicatorEntry, action: RowAction) {
+    if (entry.source === "browser") return act({ kind: action, id: entry.id });
+    if (actionBusy) return;
+    actionBusy = true;
+    try {
+      await commands.prismDownloadAction({
+        space_id: null,
+        id: entry.id,
+        action: PRISM_ACTIONS[action],
+      });
+      await refresh();
+    } catch {
+      // The next event or poll shows what became of it.
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  const fileOf = (entry: DownloadIndicatorEntry): HandoffFile | null =>
+    !entry.can_hand_over
+      ? null
+      : entry.source === "prism"
+        ? { kind: "prism", space_id: null, id: entry.id }
+        : { kind: "download", profile, id: entry.id };
+
+  let copiedId = $state<string | null>(null);
+  function handedOver(outcome: HandoffOutcome) {
+    handing = false;
+    if (outcome === "missing") notices.show(m.file_missing(), "download");
+    else if (outcome === "failed") notices.show(m.file_handoff_failed(), "download");
+  }
+  async function copy(entry: DownloadIndicatorEntry) {
+    const file = fileOf(entry);
+    if (!file) return;
+    const outcome = await copyFile(file);
+    if (outcome !== "copied") return handedOver(outcome);
+    copiedId = entry.id;
+    setTimeout(() => {
+      if (copiedId === entry.id) copiedId = null;
+    }, 1500);
+  }
+  let allKeys = $derived.by(() => {
+    const bound = keymap.all().find((entry) => entry.id === "tool.downloads")?.accelerator;
+    return bound ? acceleratorKeys(bound, IS_MAC).join("+") : null;
+  });
+  function viewAll() {
+    panelPinned = false;
+    hovered = false;
+    onviewall?.();
   }
 
   // --- Native cut rectangles: report each visual box plus a transparent
@@ -745,55 +842,71 @@
           <ul class="list">
             {#each entries as entry (entry.id)}
               {@const cancelling = cancellingIds.has(entry.id)}
-              <li class="row" data-state={entry.state} data-cancelling={cancelling || undefined}>
-                <span
-                  class="row-disc"
-                  data-state={entry.state}
-                  data-cancelling={cancelling || undefined}
-                >
-                  {#if entry.state !== "failed" && entry.state !== "cancelled" && !cancelling}
-                    <svg class="progress-ring" viewBox="0 0 32 32" aria-hidden="true">
-                      <circle class="progress-track" cx="16" cy="16" r={RING_RADIUS} />
-                      {#if entryRingPercent(entry) !== null}
-                        <circle
-                          class="progress-fill"
-                          cx="16"
-                          cy="16"
-                          r={RING_RADIUS}
-                          stroke-dasharray={RING_LENGTH}
-                          style:stroke-dashoffset={RING_LENGTH *
-                            (1 - Math.max(0, Math.min(100, entryRingPercent(entry) ?? 0)) / 100)}
-                        />
-                      {/if}
-                      {#if entrySpinning(entry)}
-                        <circle
-                          class="progress-spin"
-                          cx="16"
-                          cy="16"
-                          r={RING_RADIUS}
-                          stroke-dasharray={`${RING_LENGTH * 0.2} ${RING_LENGTH}`}
-                        />
-                      {/if}
-                    </svg>
-                  {/if}
-                  <span class="disc-glyph">
-                    {#if cancelling}
-                      <Icon icon={Cancel01Icon} size={12} strokeWidth={2.2} />
-                    {:else if entry.state === "completed"}
-                      <Icon icon={Tick02Icon} size={13} strokeWidth={2.6} />
-                    {:else if entry.state === "paused"}
-                      <Icon icon={PauseIcon} size={12} strokeWidth={2.2} />
-                    {:else if entry.state === "waiting" || entry.state === "held"}
-                      <Icon icon={Alert02Icon} size={12} strokeWidth={2} />
-                    {:else if entry.state === "cancelled"}
-                      <Icon icon={Cancel01Icon} size={12} strokeWidth={2.2} />
-                    {:else if entry.state === "failed"}
-                      <Icon icon={Alert02Icon} size={12} strokeWidth={2.2} />
-                    {:else}
-                      <Icon icon={Download01Icon} size={12} strokeWidth={2} />
+              <li
+                class="row"
+                data-state={entry.state}
+                data-cancelling={cancelling || undefined}
+                title={entry.can_hand_over ? m.file_drag_hint() : undefined}
+                use:fileDrag={{
+                  file: fileOf(entry),
+                  onstart: () => (handing = true),
+                  onend: handedOver,
+                }}
+              >
+                {#if entry.can_hand_over}<span class="row-tile" aria-hidden="true">
+                    {#snippet glyph()}<FileGlyph filename={entry.filename} />{/snippet}
+                    {#if entry.thumbnail_url}<Thumbnail
+                        url={entry.thumbnail_url}
+                        fallback={glyph}
+                      />{:else}{@render glyph()}{/if}
+                  </span>{:else}<span
+                    class="row-disc"
+                    data-state={entry.state}
+                    data-cancelling={cancelling || undefined}
+                  >
+                    {#if entry.state !== "failed" && entry.state !== "cancelled" && !cancelling}
+                      <svg class="progress-ring" viewBox="0 0 32 32" aria-hidden="true">
+                        <circle class="progress-track" cx="16" cy="16" r={RING_RADIUS} />
+                        {#if entryRingPercent(entry) !== null}
+                          <circle
+                            class="progress-fill"
+                            cx="16"
+                            cy="16"
+                            r={RING_RADIUS}
+                            stroke-dasharray={RING_LENGTH}
+                            style:stroke-dashoffset={RING_LENGTH *
+                              (1 - Math.max(0, Math.min(100, entryRingPercent(entry) ?? 0)) / 100)}
+                          />
+                        {/if}
+                        {#if entrySpinning(entry)}
+                          <circle
+                            class="progress-spin"
+                            cx="16"
+                            cy="16"
+                            r={RING_RADIUS}
+                            stroke-dasharray={`${RING_LENGTH * 0.2} ${RING_LENGTH}`}
+                          />
+                        {/if}
+                      </svg>
                     {/if}
-                  </span>
-                </span>
+                    <span class="disc-glyph">
+                      {#if cancelling}
+                        <Icon icon={Cancel01Icon} size={12} strokeWidth={2.2} />
+                      {:else if entry.state === "completed"}
+                        <Icon icon={Tick02Icon} size={13} strokeWidth={2.6} />
+                      {:else if entry.state === "paused"}
+                        <Icon icon={PauseIcon} size={12} strokeWidth={2.2} />
+                      {:else if entry.state === "waiting" || entry.state === "held"}
+                        <Icon icon={Alert02Icon} size={12} strokeWidth={2} />
+                      {:else if entry.state === "cancelled"}
+                        <Icon icon={Cancel01Icon} size={12} strokeWidth={2.2} />
+                      {:else if entry.state === "failed"}
+                        <Icon icon={Alert02Icon} size={12} strokeWidth={2.2} />
+                      {:else}
+                        <Icon icon={Download01Icon} size={12} strokeWidth={2} />
+                      {/if}
+                    </span>
+                  </span>{/if}
                 <span class="row-copy">
                   <span class="row-name" title={entry.filename}
                     >{middleTruncateFilename(entry.filename, 34)}</span
@@ -802,7 +915,10 @@
                       >{m.download_held_ask({
                         name: middleTruncateFilename(entry.filename, 28),
                       })}</span
-                    >{:else}<span class="row-line">{entryMeta(entry)}</span>{/if}
+                    >{:else}<span class="row-line"
+                      >{#if entry.site}<span class="row-site">{siteName(entry.site)}</span
+                        >{/if}{entryMeta(entry)}</span
+                    >{/if}
                 </span>
                 <span class="row-actions" data-decision={entry.state === "held" || undefined}>
                   {#if entry.state === "held"}
@@ -823,6 +939,45 @@
                       >{m.download_keep()}</button
                     >
                   {:else}
+                    {#if entry.can_pause}
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        aria-label={m.download_pause()}
+                        title={m.download_pause()}
+                        disabled={actionBusy || cancelling}
+                        onclick={() => void actOn(entry, "pause")}
+                      >
+                        <Icon icon={PauseIcon} size={12} strokeWidth={2.2} />
+                      </button>
+                    {/if}
+                    {#if entry.can_resume}
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        aria-label={m.download_resume_paused()}
+                        title={m.download_resume_paused()}
+                        disabled={actionBusy || cancelling}
+                        onclick={() => void actOn(entry, "resume")}
+                      >
+                        <Icon icon={PlayIcon} size={12} strokeWidth={2.2} />
+                      </button>
+                    {/if}
+                    {#if entry.can_hand_over}
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        aria-label={m.file_copy_named({ name: entry.filename })}
+                        title={m.file_copy()}
+                        onclick={() => void copy(entry)}
+                      >
+                        <Icon
+                          icon={copiedId === entry.id ? Tick02Icon : Copy01Icon}
+                          size={13}
+                          strokeWidth={2}
+                        />
+                      </button>
+                    {/if}
                     {#if entry.can_cancel}
                       <button
                         type="button"
@@ -831,7 +986,7 @@
                         title={m.download_cancel()}
                         disabled={actionBusy || cancelling}
                         aria-busy={cancelling || undefined}
-                        onclick={() => void act({ kind: "cancel", id: entry.id })}
+                        onclick={() => void actOn(entry, "cancel")}
                       >
                         <Icon icon={Cancel01Icon} size={12} strokeWidth={2.2} />
                       </button>
@@ -843,7 +998,7 @@
                         aria-label={m.download_open()}
                         title={m.download_open()}
                         disabled={actionBusy}
-                        onclick={() => void act({ kind: "open", id: entry.id })}
+                        onclick={() => void actOn(entry, "open")}
                       >
                         <Icon icon={ArrowUpRight01Icon} size={13} strokeWidth={2} />
                       </button>
@@ -855,7 +1010,7 @@
                         aria-label={m.download_reveal()}
                         title={m.download_reveal()}
                         disabled={actionBusy}
-                        onclick={() => void act({ kind: "reveal", id: entry.id })}
+                        onclick={() => void actOn(entry, "reveal")}
                       >
                         <Icon icon={FolderOpenIcon} size={13} strokeWidth={2} />
                       </button>
@@ -877,6 +1032,9 @@
             {/each}
           </ul>
         {/if}
+        {#if onviewall}<button type="button" class="view-all" onclick={viewAll}
+            ><span>{m.download_view_all()}</span>{#if allKeys}<kbd>{allKeys}</kbd>{/if}</button
+          >{/if}
       </div>
     {/if}
   </div>
@@ -1176,9 +1334,61 @@
     text-overflow: ellipsis;
   }
 
+  .row-tile {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    overflow: hidden;
+    border-radius: var(--radius-control-compact);
+    background: var(--indicator-hover);
+    color: var(--indicator-muted);
+  }
+
+  .row-site {
+    margin-inline-end: 6px;
+    color: var(--indicator-text);
+    font-weight: 550;
+  }
+
+  .view-all {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 9px 14px;
+    border: 0;
+    border-block-start: 1px solid var(--indicator-border);
+    background: none;
+    color: var(--indicator-text);
+    cursor: default;
+    font: inherit;
+    font-size: 12px;
+    text-align: start;
+  }
+
+  .view-all:hover {
+    background: var(--indicator-hover);
+  }
+
+  .view-all:focus-visible {
+    outline: 2px solid var(--indicator-ring-focus);
+    outline-offset: -2px;
+  }
+
+  .view-all kbd {
+    color: var(--indicator-muted);
+    font: inherit;
+    font-size: 11px;
+  }
+
   .panel {
-    width: min(308px, calc(100vw - 32px));
-    max-height: min(340px, calc(100vh - 88px));
+    display: flex;
+    flex-direction: column;
+    width: min(340px, calc(100vw - 32px));
+    max-height: min(380px, calc(100vh - 88px));
     overflow: hidden;
     border: 1px solid var(--indicator-border);
     border-radius: var(--radius-control-large);
@@ -1200,7 +1410,8 @@
     margin: 0;
     padding: 6px;
     overflow-y: auto;
-    max-height: inherit;
+    flex: 1;
+    min-height: 0;
     list-style: none;
   }
 
@@ -1215,6 +1426,15 @@
 
   .row:hover {
     background: var(--indicator-hover);
+  }
+
+  .row:global([data-file-drag]) {
+    cursor: grab;
+  }
+
+  .row:global([data-dragging]) {
+    cursor: grabbing;
+    opacity: 0.6;
   }
 
   .row-disc {

@@ -272,8 +272,80 @@ fn sidebar(win: Size, m: Metrics, content_present: bool) -> Layout {
     }
 }
 
+/// The bar a link preview carries above its page.
+pub const PEEK_BAR_HEIGHT: f64 = 44.0;
+/// How far the previewed page stays inside its card.
+pub const PEEK_PAGE_INSET: f64 = 6.0;
+/// The least room left around the card, for the page beneath to show in.
+const PEEK_MARGIN: f64 = 16.0;
+/// Below these the card takes all the room there is, less the margin.
+const PEEK_MIN: Size = Size {
+    width: 480.0,
+    height: 360.0,
+};
+
+/// Where a link preview lies: its card and, inside it, its page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeekLayout {
+    /// The pages it lies over.
+    pub area: Rect,
+    pub card: Rect,
+    pub page: Rect,
+}
+
+/// Centres a preview over the pages in `area`. None when they leave no room
+/// for one.
+pub fn peek(area: Rect) -> Option<PeekLayout> {
+    let side = |whole: f64, share: f64, least: f64| {
+        let most = whole - 2.0 * PEEK_MARGIN;
+        (whole * share).max(least).min(most).round()
+    };
+    let width = side(area.width, 0.82, PEEK_MIN.width);
+    let height = side(area.height, 0.84, PEEK_MIN.height);
+    let page = Rect::new(
+        0.0,
+        0.0,
+        width - 2.0 * PEEK_PAGE_INSET,
+        height - PEEK_BAR_HEIGHT - PEEK_PAGE_INSET,
+    );
+    if !(page.width >= 160.0 && page.height >= 120.0) {
+        return None;
+    }
+    let x = (area.x + (area.width - width) / 2.0).round();
+    let y = (area.y + (area.height - height) / 2.0).round();
+    Some(PeekLayout {
+        area,
+        card: Rect::new(x, y, width, height),
+        page: Rect::new(
+            x + PEEK_PAGE_INSET,
+            y + PEEK_BAR_HEIGHT,
+            page.width,
+            page.height,
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_preview_is_centred_over_the_pages_and_shrinks_with_them() {
+        let area = Rect::new(240.0, 8.0, 1000.0, 800.0);
+        let wide = peek(area).unwrap();
+        assert_eq!((wide.card.width, wide.card.height), (820.0, 672.0));
+        assert_eq!(wide.card.x - area.x, 90.0);
+        assert_eq!(wide.page.y, wide.card.y + PEEK_BAR_HEIGHT);
+        let small = peek(Rect::new(0.0, 0.0, 420.0, 340.0)).unwrap();
+        assert_eq!((small.card.width, small.card.height), (388.0, 308.0));
+        for layout in [wide, small] {
+            assert!(layout.page.x >= layout.card.x);
+            assert!(layout.page.x + layout.page.width <= layout.card.x + layout.card.width);
+            assert!(layout.page.y + layout.page.height <= layout.card.y + layout.card.height);
+            assert!(layout.card.x >= layout.area.x && layout.card.y >= layout.area.y);
+        }
+        assert_eq!(peek(Rect::new(0.0, 0.0, 150.0, 100.0)), None);
+        assert_eq!(peek(Rect::new(0.0, 0.0, f64::NAN, 100.0)), None);
+    }
+
     use super::*;
 
     #[test]

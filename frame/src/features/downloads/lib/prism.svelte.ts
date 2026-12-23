@@ -183,6 +183,7 @@ export const prism = {
     ),
   settings: () => settings,
   spaceName: () => spaceName,
+  spaceId: () => spaceId,
   folder: () => folder,
   loading: () => loading,
   failed: () => failed,

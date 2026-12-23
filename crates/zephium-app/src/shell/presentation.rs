@@ -207,6 +207,9 @@ impl Shell {
         done: ChromePresentationCallback,
     ) -> ChromePresentationDispatch {
         match self.mini_window_of(presentation.id) {
+            Some(window) if self.peek_window() == Some(window) => self
+                .chrome
+                .apply_peek_presentation(window, presentation, done),
             Some(window) => self
                 .chrome
                 .apply_mini_presentation(window, presentation, done),
@@ -216,7 +219,7 @@ impl Shell {
 
     fn emit_presented_tab(&self, id: ItemId, tab: TabView) {
         match self.mini_window_of(id) {
-            Some(window) => (self.emit)(Projection::Mini(self.mini_view(window, Some(tab)))),
+            Some(window) => self.emit_mini(window, Some(tab)),
             None => (self.emit)(Projection::Tab(tab)),
         }
     }
