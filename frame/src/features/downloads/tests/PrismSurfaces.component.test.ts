@@ -83,6 +83,8 @@ const settings: PrismSettings = {
   use_space_cookies_for_media: true,
   youtube_space_cookies: false,
   floating_button: true,
+  image_button_search: true,
+  image_button_web: false,
   subtitles: false,
 };
 const probe: MediaProbeView = {
@@ -407,6 +409,23 @@ test("a TikTok photo post with no fallback API says how to save it", async () =>
   expect(prism.notice()?.tone).toBe("danger");
 });
 
+test.each([
+  ["post_partial", "facebook", /^Saving 5 of 12 items from this Facebook post\./, "neutral"],
+  ["post_started", "reddit", "Saving My cat from Reddit…", "neutral"],
+  ["video_unsupported", "threads", /Threads post aren't supported yet/, "danger"],
+  ["image_forbidden", null, /^My cat couldn't be saved: .*\(403\)/, "danger"],
+  ["image_not_an_image", null, /isn't an image/, "danger"],
+  ["image_inline", null, /choose Save image as/, "neutral"],
+] as const)("a %s notice says what happened", (kind, site, message, tone) => {
+  render(PrismChrome, { onopen: vi.fn() });
+  const counts = kind === "post_partial" ? { saved: 5, total: 12 } : null;
+  native.listeners.get("notice")?.({
+    payload: { kind, site, title: "My cat", job_id: null, counts },
+  });
+  expect(prism.notice()?.message).toMatch(message);
+  expect(prism.notice()?.tone).toBe(tone);
+});
+
 const spotify = {
   url: "https://open.spotify.com/playlist/1",
   site: "spotify" as const,
@@ -441,8 +460,11 @@ test("a single song opens on Audio and is looked up by name, never read", async 
   });
   await expect.element(page.getByRole("dialog", { name: "Download audio" })).toBeVisible();
   await expect.element(page.getByText("Artist 1 - Song 1")).toBeVisible();
-  await expect.element(page.getByRole("radio", { name: "Audio" })).toBeChecked();
-  await expect.element(page.getByRole("radio", { name: "Video" })).toBeDisabled();
+  // Sound is all there is to choose: no Video | Audio switch.
+  await expect.element(page.getByRole("radio", { name: "Video" })).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("radio", { name: "Audio", exact: true }))
+    .not.toBeInTheDocument();
   await expect.element(page.getByRole("radio", { name: "MP3, 320 kbps" })).toBeChecked();
   await expect.element(page.getByRole("checkbox")).not.toBeInTheDocument();
   await userEvent.click(page.getByRole("button", { name: "Download", exact: true }));
@@ -507,12 +529,12 @@ test("an album says which folder its songs go to, and hands its names on", async
     folder: "AC-DC - Back-Black",
   };
   prism.openPicker(spotify, null, { ...album, tracks: songs.slice(0, 2), total: 2 });
-  await expect
-    .element(page.getByText(`Saves to ${prism.folder()}\\AC-DC - Back-Black`))
-    .toBeVisible();
+  const label = page.getByText("Saves to Downloads\\AC-DC - Back-Black", { exact: true });
+  await expect.element(label).toBeVisible();
+  await expect.element(label).toHaveAttribute("title", `${prism.folder()}\\AC-DC - Back-Black`);
   // One song of it alone goes to the folder itself.
   await userEvent.click(page.getByRole("checkbox", { name: "Artist 2 - Song 2" }));
-  await expect.element(page.getByText(`Saves to ${prism.folder()}`, { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Saves to Downloads", { exact: true })).toBeVisible();
   await userEvent.click(page.getByRole("checkbox", { name: "Artist 2 - Song 2" }));
   await userEvent.click(page.getByRole("button", { name: "Download songs (2)" }));
   expect(native.lookup).toHaveBeenCalledWith({
@@ -565,3 +587,61 @@ test("a song found by name says Spotify, and that YouTube has its audio", async 
   expect(row.textContent).toMatch(/Downloading audio/);
   expect(container.querySelector("li[data-status='completed']")!.textContent).not.toMatch(/via/);
 });
+
+test.each([480, 640, 800])(
+  "50 songs and a long emoji folder never push Download off the card at %ipx",
+  async (height) => {
+    const size = [window.innerWidth, window.innerHeight] as const;
+    await page.viewport(960, height);
+    try {
+      native.list.mockResolvedValue({
+        space_id: "01J000000000000000000000S1",
+        space_name: "Work",
+        storage_profile: "01J000000000000000000000SP",
+        settings,
+        jobs: [],
+        folder: "C:\\Users\\somebody-with-a-long-name\\Documents\\Media\\Downloads",
+      });
+      await prism.load();
+      render(QualityPicker);
+      const name = "butterfly era 🦋💍🩷💐💃 songs for a very long road trip home";
+      const tracks = Array.from({ length: 50 }, (_, i) => ({
+        artist: `An artist with quite a long name ${i}`,
+        title: `Song${"o".repeat(60)} 🎶 ${i}`,
+      }));
+      prism.openPicker({ ...spotify, title: name }, null, {
+        ...roadTrip,
+        collection: name,
+        folder: name,
+        tracks,
+        total: 56,
+      });
+      const button = page.getByRole("button", { name: "Download songs (50)" });
+      await expect.element(button).toBeVisible();
+      const card = document.querySelector<HTMLElement>(".quality-picker")!;
+      const inside = (node: Element) => {
+        const outer = card.getBoundingClientRect();
+        const box = node.getBoundingClientRect();
+        expect(box.left).toBeGreaterThanOrEqual(outer.left);
+        expect(box.right).toBeLessThanOrEqual(outer.right);
+        expect(box.top).toBeGreaterThanOrEqual(outer.top);
+        expect(box.bottom).toBeLessThanOrEqual(outer.bottom);
+      };
+      expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(height);
+      expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+      inside(button.element());
+      inside(card.querySelector(".head")!);
+      const body = card.querySelector<HTMLElement>(".body")!;
+      expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
+      body.scrollTop = body.scrollHeight;
+      inside(button.element());
+      // The album's own name stays readable; its ends survive the cut.
+      const label = card.querySelector(".folder")!;
+      expect(label.textContent).toMatch(/Saves to Downloads\\butterfly.*…/);
+      expect(label.textContent).not.toContain("\uFFFD");
+      expect(label.getAttribute("title")).toContain(name);
+    } finally {
+      await page.viewport(...size);
+    }
+  },
+);

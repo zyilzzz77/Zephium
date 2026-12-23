@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use prism_engine::public::is_public_https;
 use prism_engine::{DownloadRequest, DownloadState, Engine, EngineConfig, ProgressSnapshot};
 use prism_video::{CancellationToken, VideoService};
 use url::Url;
@@ -18,6 +19,7 @@ use zephium_store::PrismJobRecord;
 
 use crate::lookup::{file_room, AudioBatch, AudioStart, AudioTrack, MAX_LOOKUP_TRACKS};
 use crate::media::{self, MediaStart};
+use crate::page::{parse_source, stored_source, PageSource};
 use crate::policy::{media_site, safe_file_name, validate_url, MediaSite, UrlRefusal};
 use crate::proxy::ProxyResolver;
 use crate::settings::{PrismSettings, VideoPreset};
@@ -62,6 +64,9 @@ pub struct FileStart {
     pub cookies: Option<String>,
     pub referer: Option<String>,
     pub user_agent: Option<String>,
+    /// Set when a page's script named the file rather than the person or the
+    /// browser's own download.
+    pub page: Option<PageSource>,
 }
 
 impl std::fmt::Debug for FileStart {
@@ -172,7 +177,11 @@ pub(crate) fn view_of(profile: ProfileId, record: &PrismJobRecord) -> PrismJobVi
         media_site: record.media_site.as_deref().and_then(MediaSite::parse),
         thumbnail_url: record.thumbnail_url.clone(),
         page_title: record.page_title.clone(),
-        format_preset: record.format_preset.clone(),
+        // A page-named file keeps its source there, which is no format.
+        format_preset: record
+            .format_preset
+            .clone()
+            .filter(|f| parse_source(f).is_none()),
         error: record.error_code.as_deref().and_then(PrismErrorCode::parse),
         error_detail: None,
         via_fallback: record.kind == "fallback",
@@ -378,6 +387,10 @@ impl Inner {
         request.connections = settings.max_connections.clamp(1, 32) as u8;
         request.speed_limit = settings.speed_limit_bytes();
         request.use_server_timestamp = true;
+        if let Some(page) = &file.page {
+            request.public_only = true;
+            request.page_file = Some(page.kind);
+        }
         let resume = checkpoint
             .as_deref()
             .and_then(|c| serde_json::from_str::<prism_engine::ResumeState>(c).ok());
@@ -393,6 +406,22 @@ impl Inner {
         tokio::spawn(async move {
             inner.monitor_file(profile, id, monitor).await;
         });
+    }
+
+    /// The page's own copy of a file whose first address was refused or gone,
+    /// once.
+    fn take_alternate(&self, id: &str) -> Option<FileStart> {
+        let mut jobs = self.jobs();
+        let live = jobs.get_mut(id)?;
+        let Some(Start::File(file)) = live.start.as_mut() else {
+            return None;
+        };
+        let url = file.page.as_mut()?.alternate.take()?;
+        live.record.url = url.to_string();
+        live.view.url = url.to_string();
+        live.record.checkpoint = None;
+        file.url = url;
+        Some(file.clone())
     }
 
     async fn monitor_file(
@@ -425,6 +454,12 @@ impl Inner {
         }
         let result = handle.wait().await;
         let snapshot = handle.snapshot();
+        if let Err(prism_engine::EngineError::Http { status: 403 | 404 }) = &result {
+            if let Some(next) = self.take_alternate(&id) {
+                self.launch_file(profile, &id, next, None);
+                return;
+            }
+        }
         let resume = handle
             .resume_state()
             .and_then(|s| serde_json::to_string(&s).ok());
@@ -663,6 +698,10 @@ impl PrismManager {
         start: FileStart,
     ) -> Result<PrismJobView, PrismRefusal> {
         let url = validate_url(start.url.as_str())?;
+        let page = start.page.as_ref();
+        if page.is_some() && !is_public_https(&url) {
+            return Err(UrlRefusal::NotPublic.into());
+        }
         let name = start
             .file_name
             .as_deref()
@@ -684,10 +723,12 @@ impl PrismManager {
             state: PrismStatus::Queued.as_str().into(),
             bytes_done: 0,
             total_bytes: None,
-            media_site: None,
+            media_site: page.and_then(|p| p.site).map(|s| s.as_str().into()),
             thumbnail_url: None,
-            page_title: None,
-            format_preset: None,
+            page_title: page
+                .and_then(|p| p.title.as_ref())
+                .map(|t| t.chars().take(300).collect()),
+            format_preset: page.map(|p| stored_source(p.kind, start.referer.as_deref())),
             error_code: None,
             checkpoint: None,
             created_at: now_secs(),
@@ -1046,13 +1087,21 @@ fn restart_of(record: &PrismJobRecord) -> Option<Start> {
             subtitles: false,
         }))
     } else {
+        let site = record.media_site.as_deref().and_then(MediaSite::parse);
+        let source = record.format_preset.as_deref().and_then(parse_source);
         Some(Start::File(FileStart {
             url,
             dir,
             file_name: Some(record.file_name.clone()),
             cookies: None,
-            referer: None,
+            referer: source.as_ref().and_then(|(_, referer)| referer.clone()),
             user_agent: None,
+            page: source.map(|(kind, _)| PageSource {
+                kind,
+                site,
+                title: record.page_title.clone(),
+                alternate: None,
+            }),
         }))
     }
 }
@@ -1118,6 +1167,45 @@ mod tests {
             manager.list(profile)[0].media_site,
             Some(MediaSite::Spotify)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_page_named_file_keeps_its_source_and_tries_its_alternate_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (manager, store, profile) = manager(root.path(), 1);
+        let preview = "https://preview.invalid/a.jpg?width=640";
+        let job = manager
+            .start_file(
+                profile,
+                FileStart {
+                    url: "https://original.invalid/a.jpg".parse().unwrap(),
+                    dir: root.path().to_path_buf(),
+                    file_name: Some("a.jpg".into()),
+                    cookies: None,
+                    referer: Some("https://www.reddit.com/r/x/".into()),
+                    user_agent: None,
+                    page: Some(PageSource {
+                        kind: prism_engine::PageFile::Image,
+                        site: Some(MediaSite::Reddit),
+                        title: None,
+                        alternate: Some(preview.parse().unwrap()),
+                    }),
+                },
+            )
+            .unwrap();
+        let Some(Start::File(again)) = restart_of(&store.list(profile)[0]) else {
+            panic!("a file");
+        };
+        assert_eq!(again.referer.as_deref(), Some("https://www.reddit.com/"));
+        let page = again.page.expect("still page-named");
+        assert_eq!(page.kind, prism_engine::PageFile::Image);
+        assert_eq!(page.site, Some(MediaSite::Reddit));
+
+        let next = manager.inner.take_alternate(&job.id).expect("the preview");
+        assert_eq!(next.url.as_str(), preview);
+        assert!(next.page.is_some(), "held to the same rules");
+        assert!(manager.inner.take_alternate(&job.id).is_none());
+        assert_eq!(manager.list(profile)[0].url, preview);
     }
 
     #[tokio::test(flavor = "current_thread")]

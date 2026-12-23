@@ -79,6 +79,8 @@ const settings: PrismSettings = {
   use_space_cookies_for_media: true,
   youtube_space_cookies: false,
   floating_button: true,
+  image_button_search: true,
+  image_button_web: false,
   subtitles: false,
   fallback_api_enabled: false,
   fallback_api_base_url: "https://api.neoxr.eu",

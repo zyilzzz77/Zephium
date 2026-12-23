@@ -59,6 +59,15 @@ let notice = $state<{
 let stops: Array<() => void> = [];
 let initialized = false;
 
+const FAILURES = new Set<PrismNotice["kind"]>([
+  "refused",
+  "fallback_failed",
+  "fallback_off",
+  "video_unsupported",
+  "image_forbidden",
+  "image_not_an_image",
+  "image_failed",
+]);
 const FINISHED = new Set(["completed", "failed", "cancelled"]);
 const MEDIA_SITES: Record<string, () => string> = {
   youtube: () => "YouTube",
@@ -66,6 +75,9 @@ const MEDIA_SITES: Record<string, () => string> = {
   instagram: () => "Instagram",
   facebook: () => "Facebook",
   spotify: () => "Spotify",
+  threads: () => "Threads",
+  x: () => "X",
+  reddit: () => "Reddit",
   video: m.prism_site_video,
 };
 
@@ -76,6 +88,7 @@ const isFinished = (job: PrismJobView) => FINISHED.has(job.status);
 
 function noticeFor(payload: PrismNotice): string {
   const site = siteName(payload.site);
+  const name = payload.title ?? "";
   switch (payload.kind) {
     case "media_started":
       return m.prism_notice_media_started({ site });
@@ -94,6 +107,26 @@ function noticeFor(payload: PrismNotice): string {
       return m.prism_notice_fallback_failed({ site });
     case "fallback_off":
       return m.prism_notice_fallback_off({ site });
+    case "post_started":
+      return m.prism_notice_post_started({ name, site });
+    case "post_partial":
+      return m.prism_notice_post_partial({
+        saved: payload.counts?.saved ?? 0,
+        total: payload.counts?.total ?? 0,
+        site,
+      });
+    case "video_unsupported":
+      return m.prism_notice_video_unsupported({ site });
+    case "image_started":
+      return m.prism_notice_image_started({ name });
+    case "image_forbidden":
+      return m.prism_notice_image_forbidden({ name });
+    case "image_not_an_image":
+      return m.prism_notice_image_not_an_image({ name });
+    case "image_inline":
+      return m.prism_notice_image_inline();
+    case "image_failed":
+      return m.prism_notice_image_failed();
     default:
       return m.prism_notice_refused();
   }
@@ -169,12 +202,7 @@ export const prism = {
     listen(events.prismNotice, (payload) => {
       notice = {
         message: noticeFor(payload),
-        tone:
-          payload.kind === "refused" ||
-          payload.kind === "fallback_failed" ||
-          payload.kind === "fallback_off"
-            ? "danger"
-            : "neutral",
+        tone: FAILURES.has(payload.kind) ? "danger" : "neutral",
         jobId: payload.job_id,
       };
     });

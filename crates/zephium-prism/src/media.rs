@@ -71,11 +71,8 @@ const IMPERSONATE: &str = "chrome";
 
 /// The site's own page, sent as Referer on TikTok and Instagram.
 fn social_referer(site: MediaSite) -> Option<&'static str> {
-    match site {
-        MediaSite::Tiktok => Some("https://www.tiktok.com/"),
-        MediaSite::Instagram => Some("https://www.instagram.com/"),
-        _ => None,
-    }
+    crate::page::site_referer(site)
+        .filter(|_| matches!(site, MediaSite::Tiktok | MediaSite::Instagram))
 }
 
 /// A browser User-Agent fit for a header: printable ASCII, bounded.
@@ -148,6 +145,8 @@ pub enum PostMedia {
     Slides {
         title: Option<String>,
         slides: Vec<PostSlide>,
+        /// Items of the post that have no file of their own to save.
+        skipped: usize,
     },
 }
 
@@ -183,6 +182,19 @@ pub(crate) fn slides_of(entries: &[prism_video::PlaylistEntry]) -> Vec<PostSlide
         }
     }
     out
+}
+
+/// How many of the entries `slides` leaves out; one listed twice counts once.
+fn skipped_of(entries: &[prism_video::PlaylistEntry], slides: &[PostSlide]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .iter()
+        .filter(|e| match &e.media {
+            None => true,
+            Some(m) => seen.insert(m.url.as_str()),
+        })
+        .count()
+        .saturating_sub(slides.len())
 }
 
 /// `<title>_01.jpg`, `<title>_02.mp4` …
@@ -999,6 +1011,7 @@ impl PrismManager {
                         .title
                         .map(|t| t.trim().chars().take(120).collect::<String>())
                         .filter(|t| !t.is_empty()),
+                    skipped: skipped_of(&list.entries, &slides),
                     slides,
                 })
             }
@@ -1619,6 +1632,8 @@ mod tests {
         ];
         let slides = slides_of(&entries);
         assert_eq!(slides.len(), 3);
+        // The plain-http one and the one with no file; the repeat is not one.
+        assert_eq!(skipped_of(&entries, &slides), 2);
         assert!(slides[1].video);
         assert_eq!(slides[2].ext, "jpg");
         for i in 0..40 {

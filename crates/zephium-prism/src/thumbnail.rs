@@ -4,8 +4,6 @@
 //! without its cookies, checked to be a small JPEG, PNG or WebP, and handed
 //! back as a `data:` URL the CSP already admits.
 
-use std::net::IpAddr;
-
 use prism_engine::{DownloadRequest, EngineConfig};
 use url::Url;
 use zephium_core::ids::ProfileId;
@@ -21,38 +19,9 @@ pub const MAX_THUMBNAIL_BYTES: usize = 3 * 512 * 1024;
 /// credentials, and a public host (no loopback, private or link-local
 /// address, no `localhost`).
 pub fn thumbnail_url(raw: &str) -> Option<Url> {
-    let url = validate_url(raw).ok()?;
-    if url.scheme() != "https" {
-        return None;
-    }
-    let host = url
-        .host_str()?
-        .trim_matches(['[', ']'])
-        .to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") {
-        return None;
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        let private = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || (v6.segments()[0] & 0xfe00) == 0xfc00
-                    || (v6.segments()[0] & 0xffc0) == 0xfe80
-            }
-        };
-        if private {
-            return None;
-        }
-    }
-    Some(url)
+    validate_url(raw)
+        .ok()
+        .filter(prism_engine::public::is_public_https)
 }
 
 /// The image type of `bytes` by its signature.

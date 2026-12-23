@@ -164,6 +164,7 @@ async fn multi_connection_download_resumes_after_pause_and_matches_sha256() {
                 cookies: Some("session=secret-cookie".into()),
                 referer: None,
                 user_agent: None,
+                page: None,
             },
         )
         .unwrap();
@@ -237,6 +238,7 @@ async fn refused_inputs_never_queue() {
                 cookies: None,
                 referer: None,
                 user_agent: None,
+                page: None,
             },
         );
         assert!(refused.is_err(), "{raw}");
@@ -250,4 +252,58 @@ async fn refused_inputs_never_queue() {
         probe.err().map(|f| f.reason),
         Some(zephium_prism::MediaRefusal::InvalidUrl)
     );
+}
+
+/// A file a page's script named stays on the public web; the person's own
+/// download from a local server is untouched (the tests above use one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_named_file_never_comes_from_a_private_address() {
+    use zephium_prism::{MediaSite, PageFile, PageSource, PrismRefusal, UrlRefusal};
+    let tools = tempfile::tempdir().unwrap();
+    let h = harness(tools.path());
+    let space = ProfileId::generate();
+    let start = |raw: &str, referer: Option<&str>| {
+        h.manager.start_file(
+            space,
+            FileStart {
+                url: raw.parse().unwrap(),
+                dir: tools.path().to_path_buf(),
+                file_name: Some("a.jpg".into()),
+                cookies: None,
+                referer: referer.map(str::to_string),
+                user_agent: None,
+                page: Some(PageSource {
+                    kind: PageFile::Image,
+                    site: Some(MediaSite::Reddit),
+                    title: Some("My cat".into()),
+                    alternate: None,
+                }),
+            },
+        )
+    };
+    for raw in [
+        "http://i.redd.it/a.jpg",
+        "https://127.0.0.1/a.jpg",
+        "https://192.168.1.2/a.jpg",
+        "https://localhost/a.jpg",
+    ] {
+        let refused = start(raw, None).err();
+        let want = PrismRefusal::Url(UrlRefusal::NotPublic);
+        assert_eq!(refused, Some(want), "{raw}");
+    }
+    // The row names its site, and what is stored holds no more than the
+    // origin of the page.
+    let job = start(
+        "https://image.invalid/a.jpg",
+        Some("https://www.reddit.com/r/cats/?q=private"),
+    )
+    .unwrap();
+    assert_eq!(job.media_site, Some(MediaSite::Reddit));
+    assert_eq!(job.page_title.as_deref(), Some("My cat"));
+    assert_eq!(job.format_preset, None);
+    assert_eq!(
+        h.store.list(space)[0].format_preset.as_deref(),
+        Some("page_image https://www.reddit.com/")
+    );
+    h.manager.cancel(space, &job.id).ok();
 }

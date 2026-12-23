@@ -136,7 +136,7 @@
   };
 
   const MEDIA_HOSTS =
-    /(^|\.)(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch)$/i;
+    /(^|\.)(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|reddit\.com)$/i;
   function isMediaLink(raw: string) {
     try {
       return MEDIA_HOSTS.test(new URL(raw).hostname);
@@ -745,6 +745,16 @@
   .site:is([data-site="tiktok"], [data-site="facebook"]) {
     background: var(--color-soft-sky-wash);
     color: var(--color-soft-sky-ink);
+  }
+
+  .site:is([data-site="x"], [data-site="threads"]) {
+    background: var(--color-soft-lilac-wash);
+    color: var(--color-soft-lilac-ink);
+  }
+
+  .site[data-site="reddit"] {
+    background: var(--color-soft-rose-wash);
+    color: var(--color-soft-rose-ink);
   }
 
   .site[data-site="fallback"] {

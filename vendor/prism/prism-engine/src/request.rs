@@ -198,6 +198,14 @@ pub struct DownloadRequest {
     /// being saved under that name.
     #[serde(default)]
     pub expect_file: bool,
+    /// Zephium patch: only a public `https` server may answer, redirects and DNS included (a web
+    /// page's script named the address, not the person).
+    #[serde(default)]
+    pub public_only: bool,
+    /// Zephium patch: the file must be of this kind, and its extension follows the type the
+    /// server names.
+    #[serde(default)]
+    pub page_file: Option<PageFile>,
     /// Only bytes `[from, to)` of the resource: they are saved as the whole file (the pieces of a
     /// video around a part of it). The server must answer range requests.
     #[serde(default)]
@@ -234,9 +242,41 @@ impl DownloadRequest {
             max_retries: None,
             max_request_size: None,
             expect_file: false,
+            public_only: false,
+            page_file: None,
             window: None,
             use_server_timestamp: false,
             mark_of_the_web: true,
+        }
+    }
+}
+
+/// Zephium patch: what a file a web page named must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageFile {
+    /// A picture.
+    Image,
+    /// A video with its sound.
+    Video,
+}
+
+impl PageFile {
+    /// Whether an answer of type `mime` may be saved. A type that says nothing passes; a web
+    /// page, a script or a program never does.
+    pub fn accepts(self, mime: Option<&str>) -> bool {
+        let mime = mime
+            .and_then(|m| m.split(';').next())
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        match mime.as_str() {
+            "" | "application/octet-stream" | "binary/octet-stream" => true,
+            "image/svg+xml" => false,
+            m => m.starts_with(match self {
+                Self::Image => "image/",
+                Self::Video => "video/",
+            }),
         }
     }
 }

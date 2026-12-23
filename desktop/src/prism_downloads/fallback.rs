@@ -153,6 +153,7 @@ async fn fetch_and_save(
             cookies: None,
             referer: None,
             user_agent: None,
+            page: None,
         };
         match manager.start_fallback_file(
             profile,
@@ -178,6 +179,7 @@ async fn fetch_and_save(
             base
         }),
         job_id: Some(job.id.clone()),
+        counts: None,
     });
     Ok(job)
 }
@@ -193,6 +195,7 @@ pub(super) async fn on_failure(request: FallbackRequest) {
             site: zephium_prism::fallback_site(&request.url),
             title: request.title,
             job_id: Some(request.job_id),
+            counts: None,
         });
         return;
     }
@@ -209,6 +212,7 @@ pub(super) async fn on_failure(request: FallbackRequest) {
                 site: zephium_prism::fallback_site(&request.url),
                 title: request.title,
                 job_id: Some(request.job_id),
+                counts: None,
             });
         }
     }

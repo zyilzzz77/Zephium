@@ -203,6 +203,8 @@ pub(crate) struct HttpCtx {
     pub probed: AtomicBool,
     /// See [`crate::DownloadRequest::expect_file`].
     pub expect_file: bool,
+    /// See [`crate::DownloadRequest::page_file`].
+    pub page_file: Option<crate::request::PageFile>,
     pub source_generation: Arc<AtomicU64>,
     /// See [`crate::DownloadRequest::window`].
     pub window: Option<(u64, u64)>,

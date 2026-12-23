@@ -834,6 +834,10 @@ export const commands = {
 	youtube_space_cookies?: boolean,
 	/**  Show the floating Download button on videos. */
 	floating_button?: boolean,
+	/**  Show the Download button on image search results. */
+	image_button_search?: boolean,
+	/**  Show it on the images of any other page. Off by default. */
+	image_button_web?: boolean,
 	subtitles?: boolean,
 	/**
 	 *  Ask the fallback REST API when yt-dlp cannot read a TikTok or
@@ -2384,7 +2388,7 @@ export type MediaProbeView = {
 export type MediaRefusal = "invalid_url" | "tools_missing" | "unsupported" | "drm" | "failed";
 
 /**  Sites the media grabber knows by name. */
-export type MediaSite = "youtube" | "tiktok" | "instagram" | "facebook" | "spotify" | "video";
+export type MediaSite = "youtube" | "tiktok" | "instagram" | "facebook" | "spotify" | "threads" | "x" | "reddit" | "video";
 
 export type MiniChanged = MiniView;
 
@@ -3282,6 +3286,12 @@ export type PersonalHideView = {
 	enabled: boolean,
 };
 
+/**  How many of a post's items are saved. */
+export type PostCounts = {
+	saved: number,
+	total: number,
+};
+
 export type PrismAudioLookupInput = {
 	space_id: string | null,
 	tracks: AudioTrackView[],
@@ -3297,7 +3307,9 @@ export type PrismAudioLookupResult = { kind: "started"; jobs: PrismJobView[] } |
 export type PrismBulkAction = "pause_all" | "resume_all" | "clear_finished";
 
 /**  Why a job failed, as a fixed, non-identifying code. */
-export type PrismErrorCode = "network" | "server" | "authentication" | "link_expired" | "not_a_file" | "integrity" | "disk_full" | "storage" | "tools_missing" | "tool_failed" | "unsupported" | "drm" | "internal";
+export type PrismErrorCode = "network" | "server" |
+/**  The server refused to hand the file over (403). */
+"forbidden" | "authentication" | "link_expired" | "not_a_file" | "integrity" | "disk_full" | "storage" | "tools_missing" | "tool_failed" | "unsupported" | "drm" | "internal";
 
 export type PrismFallbackInput = {
 	space_id: string | null,
@@ -3382,6 +3394,7 @@ export type PrismNotice = {
 	site: MediaSite | null,
 	title: string | null,
 	job_id: string | null,
+	counts: PostCounts | null,
 };
 
 export type PrismNoticeKind = "media_started" |
@@ -3395,7 +3408,19 @@ export type PrismNoticeKind = "media_started" |
  *  yt-dlp could not read a TikTok or Instagram post (a TikTok photo
  *  post, a login wall) and the Space has no fallback API turned on.
  */
-"fallback_off";
+"fallback_off" |
+/**  Every item of a post is being saved. */
+"post_started" |
+/**  Only some items of a post could be saved (`counts`). */
+"post_partial" |
+/**  The post's video is only fed from the page's memory. */
+"video_unsupported" | "image_started" |
+/**  The image's server refused it (403). */
+"image_forbidden" |
+/**  The server answered with something that is no image. */
+"image_not_an_image" |
+/**  The image is kept inside the page itself (`data:` or `blob:`). */
+"image_inline" | "image_failed";
 
 export type PrismPickerRequested = {
 	tab_id: string,
@@ -3466,6 +3491,10 @@ export type PrismSettings = {
 	youtube_space_cookies?: boolean,
 	/**  Show the floating Download button on videos. */
 	floating_button?: boolean,
+	/**  Show the Download button on image search results. */
+	image_button_search?: boolean,
+	/**  Show it on the images of any other page. Off by default. */
+	image_button_web?: boolean,
 	subtitles?: boolean,
 	/**
 	 *  Ask the fallback REST API when yt-dlp cannot read a TikTok or

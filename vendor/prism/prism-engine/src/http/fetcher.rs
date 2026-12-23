@@ -110,6 +110,9 @@ pub(crate) fn error_chain(e: &dyn std::error::Error) -> String {
 const OWN_NAME: &str = concat!("Prism/", env!("CARGO_PKG_VERSION"));
 
 fn map_send_error(e: reqwest::Error) -> FetchError {
+    if crate::public::stopped(&e) {
+        return FetchError::fatal(EngineError::NotPublic);
+    }
     if e.is_timeout() {
         FetchError::transient(EngineError::Timeout)
     } else if e.is_redirect() {
@@ -246,6 +249,10 @@ impl HttpFetcher {
         range: Option<(u64, Option<u64>)>,
         if_range: Option<&str>,
     ) -> Result<reqwest::Response, FetchError> {
+        // Every address asked for goes through here, a stored redirect target included.
+        if let Some(guard) = &self.ctx.spec.public_only {
+            guard.admit(url).map_err(|e| FetchError::fatal(e.into()))?;
+        }
         let client = self
             .client
             .as_ref()
@@ -366,6 +373,14 @@ impl HttpFetcher {
             .map_err(map_send_error)
     }
 
+    /// Whether the answer is a page, or another kind of file than was asked for.
+    fn wrong_kind(&self, headers: &header::HeaderMap, size: Option<u64>) -> bool {
+        (self.ctx.expect_file && is_web_page(headers, size))
+            || self.ctx.page_file.is_some_and(|kind| {
+                !kind.accepts(header_string(headers, header::CONTENT_TYPE).as_deref())
+            })
+    }
+
     /// First request of a fresh download: `GET Range: bytes=0-<first_chunk-1>`, `bytes=0-` for
     /// the whole file when `first_chunk` is `None` (or no range for POST). The body becomes the
     /// first worker's stream.
@@ -393,7 +408,7 @@ impl HttpFetcher {
                         .and_then(|v| parse_content_range(&v));
                     match cr {
                         Some((0, b, Some(total))) => {
-                            if self.ctx.expect_file && is_web_page(&headers, Some(total)) {
+                            if self.wrong_kind(&headers, Some(total)) {
                                 return Err(FetchError::fatal(EngineError::WebPage));
                             }
                             self.ctx.mark_probed();
@@ -426,7 +441,7 @@ impl HttpFetcher {
                         .and_then(|v| v.to_str().ok())
                         .is_some_and(|v| !v.eq_ignore_ascii_case("identity"));
                     let size = if encoded { None } else { resp.content_length() };
-                    if self.ctx.expect_file && is_web_page(&headers, size) {
+                    if self.wrong_kind(&headers, size) {
                         return Err(FetchError::fatal(EngineError::WebPage));
                     }
                     let info = probe_info(&resp, size, false);

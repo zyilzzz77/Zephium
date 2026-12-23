@@ -1,14 +1,17 @@
 // Zephium media grabber: finds the page's downloadable videos and photo posts
 // and puts one download icon where the site keeps its own actions: after
 // Share on Instagram and YouTube (watch pages and Shorts), right below Comment
-// on TikTok. Facebook and plain <video> pages get one floating round icon on
-// the media in use. On Spotify the icon only names songs (the one playing,
+// on TikTok, at the end of the action row on X, Reddit, Facebook and Threads.
+// Plain <video> pages, and Facebook or Reddit posts whose row is not found,
+// get one floating round icon on the media in use; so do images, by their own
+// two settings (image searches, any other page). On Spotify the icon only names songs (the one playing,
 // or a playlist's rows) as the page prints them; nothing there reads or
 // offers the site's own audio. A left click downloads with the Space's default; Shift+
 // click or a right click opens the Quality Picker. The page never sees the
 // buttons (closed shadow roots), cannot forge a press (trusted events only),
 // and reaches only `drain()` under an unguessable key. The host polls
-// `drain(show)` for the visible tab; the result is untrusted.
+// `drain(show, searchImages, webImages)` for the visible tab; the result is
+// untrusted.
 //
 // Feeds (TikTok For You, Instagram feed and Reels, YouTube Shorts) recycle
 // their items, so nothing here waits for an event on the media itself: a
@@ -38,6 +41,7 @@
   const attachShadow = Element.prototype.attachShadow;
   const insertAfter = Element.prototype.after;
   const removeNode = Element.prototype.remove;
+  const elementsAt = Document.prototype.elementsFromPoint;
   const computedStyle = globalThis.getComputedStyle.bind(globalThis);
   const NativeURL = globalThis.URL;
   const NativeMutationObserver = globalThis.MutationObserver;
@@ -59,6 +63,11 @@
   const INSET = 12;
 
   let show = false;
+  let searchImages = false;
+  let webImages = false;
+  let imageHost = null;
+  let currentImage = null;
+  let imageHovered = false;
   let host = null;
   let current = null;
   let hovered = false;
@@ -121,6 +130,9 @@
     if (is("instagram.com")) return "instagram";
     if (is("facebook.com") || h === "fb.watch") return "facebook";
     if (h === "open.spotify.com") return "spotify";
+    if (is("threads.com") || is("threads.net")) return "threads";
+    if (is("x.com") || is("twitter.com")) return "x";
+    if (is("reddit.com")) return "reddit";
     return "video";
   }
 
@@ -353,6 +365,16 @@
         return instagramUrl(video);
       case "facebook":
         return facebookUrl(video);
+      case "x": {
+        const post = xPost(within(video, X_POST));
+        return post && post.url;
+      }
+      case "threads":
+        return fileOf(video);
+      case "reddit": {
+        const post = within(video, REDDIT_POST);
+        return post && redditUrl(post);
+      }
       default: {
         const src = video.currentSrc || video.src;
         // A plain file can be fetched directly; a stream needs the page.
@@ -406,7 +428,7 @@
       if (out.length >= MAX_IMAGES) break;
       if (
         within(img, "header") ||
-        /profile picture|avatar/i.test(attr(img, "alt") || "")
+        /profile picture|foto profil|avatar/i.test(attr(img, "alt") || "")
       )
         continue;
       const r = apply(getRect, img, []);
@@ -496,6 +518,10 @@
   function candidates() {
     // A canvas or a music video there is Spotify's own media: never listed.
     if (site() === "spotify") return [];
+    // Reddit's player keeps its <video> in a shadow root: the post stands
+    // for it.
+    if (site() === "reddit")
+      return apply(arrayFilter, redditPosts(), [(p) => !!describeReddit(p)]);
     const out = visibleVideos();
     if (site() === "tiktok") {
       for (const card of all(document, TIKTOK_CARD)) {
@@ -521,6 +547,7 @@
   function describe(el) {
     if (!el || !el.isConnected) return null;
     const s = site();
+    if (s === "reddit") return describeReddit(within(el, REDDIT_POST));
     if (el instanceof HTMLImageElement && s === "tiktok") {
       const card = within(el, TIKTOK_CARD) || document.body;
       const url = tiktokUrl(el);
@@ -592,7 +619,9 @@
   // The media in use: under the pointer, else the one playing, else on a
   // feed the one that fills most of the viewport (at least 35% of itself).
   function pickActive() {
-    const list = apply(arrayFilter, candidates(), [(el) => describe(el)]);
+    const list = apply(arrayFilter, candidates(), [
+      (el) => describe(el) && !hasAnchored(el),
+    ]);
     const now = Date.now();
     if (pointer) {
       const el = under(pointer.x, pointer.y, list);
@@ -667,6 +696,9 @@
       : null;
   }
 
+  const itemsOf = (m) =>
+    (m.images ? m.images.length : 0) + (m.videos ? m.videos.length : 0);
+
   // One download button in a closed shadow root. `look` is the site's own
   // shape: size, radius, colours, and how the host element sits in its row.
   // `media()` names what a press saves, read at the moment of the press.
@@ -684,6 +716,7 @@
     });
     if (look.host) css(own, look.host);
     const root = apply(attachShadow, own, [{ mode: "closed" }]);
+    const image = look.clickKind === "image";
     const defaultKind = look.clickKind === "picker" ? "picker" : "quick";
     const restTitle =
       look.title || (defaultKind === "picker" ? PICKER_TITLE : QUICK_TITLE);
@@ -715,10 +748,20 @@
     });
     const svg = icon(DOWNLOAD_ICON, look.icon);
     b.append(svg);
+    // A post that shows only some of its items says so before the press.
+    const idleTitle = () => {
+      const found = image ? null : media();
+      const have = found ? itemsOf(found) : 0;
+      return found && !found.tracks && found.total > have && have
+        ? `Download (${have} of ${found.total} loaded)`
+        : restTitle;
+    };
     apply(addListener, b, [
       "pointerenter",
-      () =>
-        css(b, { background: look.hover, color: look.hoverColor || "inherit" }),
+      () => {
+        css(b, { background: look.hover, color: look.hoverColor || "inherit" });
+        if (b.title === restTitle) b.title = idleTitle();
+      },
     ]);
     apply(addListener, b, [
       "pointerleave",
@@ -734,7 +777,8 @@
     ]);
     let busy = 0;
     let done = 0;
-    const fire = (kind) => {
+    const fire = (pressed) => {
+      const kind = image ? "image" : pressed;
       const found = media();
       if (!found || intents.length >= MAX_INTENTS) return;
       apply(arrayPush, intents, [{ kind, media: found }]);
@@ -743,6 +787,14 @@
       if (kind === "picker") {
         setIcon(svg, DOWNLOAD_ICON);
         b.title = restTitle;
+        return;
+      }
+      if (found.blocked && !itemsOf(found)) {
+        // The host says why; nothing starts, so nothing may look started.
+        b.title = "Can't be saved from here";
+        done = setTimeout(() => {
+          b.title = restTitle;
+        }, FEEDBACK_MS);
         return;
       }
       setIcon(svg, BUSY_ICON);
@@ -1283,6 +1335,468 @@
     );
   }
 
+  // ── Posts of X, Reddit, Facebook and Threads ──────────────────────────
+  // Each names only what its own post shows: its photos, its clips (a page
+  // yt-dlp reads, or the file itself on Threads) and how many items it has.
+
+  // An item's own post is the nearest one: a post quoted inside another
+  // never lends it its media.
+  const ownItem = (el, scope, selector) => within(el, selector) === scope;
+
+  // `https` address of the file a <video> plays, itself or by its <source>.
+  function fileOf(video) {
+    const named = [video.currentSrc, video.src];
+    for (const source of all(video, "source"))
+      apply(arrayPush, named, [attr(source, "src")]);
+    for (const raw of named) {
+      const url = raw && !raw.startsWith("blob:") ? absolute(raw) : null;
+      if (url && url.startsWith("https:")) return url;
+    }
+    return null;
+  }
+
+  // The last thing in an action row that is not ours.
+  function rowEnd(row) {
+    let last = row ? row.lastElementChild : null;
+    while (last && owned.has(last)) last = last.previousElementSibling;
+    return last;
+  }
+
+  // One button after `unit` while the post has something to save.
+  function syncPost(unit, describeOwn, size, styled) {
+    if (!unit) return false;
+    if (!describeOwn()) {
+      const known = ownFor.get(unit);
+      if (known) {
+        apply(removeNode, known, []);
+        owned.delete(known);
+        ownFor.delete(unit);
+      }
+      return false;
+    }
+    anchor(unit, () =>
+      downloadButton(
+        {
+          tag: "zephium-post-download",
+          display: "inline-flex",
+          host: { "flex-shrink": "0", "align-self": "center" },
+          size,
+          icon: Math.round(size * 0.56),
+          color: computedStyle(styled).color,
+          hover: "rgba(127, 127, 127, 0.16)",
+        },
+        describeOwn,
+      ),
+    );
+    return true;
+  }
+
+  // X. Signed out, its page carries no data-testid: only roles and labels.
+  const X_POST = "article";
+  const X_STATUS = /^\/(\w{1,20})\/status\/(\d{5,25})(?:\/|$)/;
+  const X_QUOTE = "div[role='link']";
+
+  function xPost(article) {
+    if (!article) return null;
+    const time = first(article, "a[href*='/status/'] time");
+    const links = time ? [within(time, "a")] : [];
+    for (const a of all(article, "a[href*='/status/']"))
+      apply(arrayPush, links, [a]);
+    for (const a of links) {
+      if (within(a, X_QUOTE)) continue;
+      const url = absolute(attr(a, "href") || "");
+      const m = url && new NativeURL(url).pathname.match(X_STATUS);
+      if (m)
+        return {
+          user: m[1],
+          id: m[2],
+          url: `${here().origin}/${m[1]}/status/${m[2]}`,
+        };
+    }
+    const m = here().pathname.match(X_STATUS);
+    return m
+      ? {
+          user: m[1],
+          id: m[2],
+          url: `${here().origin}/${m[1]}/status/${m[2]}`,
+        }
+      : null;
+  }
+
+  const xMedia = (raw) => {
+    const url = raw && absolute(raw);
+    if (!url) return null;
+    const u = new NativeURL(url);
+    return u.hostname === "pbs.twimg.com" && u.pathname.startsWith("/media/")
+      ? url
+      : null;
+  };
+
+  function describeX(article) {
+    if (!article.isConnected) return null;
+    const videos = [];
+    const covers = new Set();
+    let gifs = 0;
+    for (const v of all(article, "video")) {
+      if (within(v, X_QUOTE)) continue;
+      const poster = attr(v, "poster") || "";
+      const src = v.currentSrc || v.src || "";
+      // A GIF is a short looping file; its status has no /video/ page.
+      if (/\/tweet_video(_thumb)?\//.test(poster + " " + src)) gifs += 1;
+      const cover = absolute(poster);
+      if (cover) covers.add(new NativeURL(cover).pathname);
+      apply(arrayPush, videos, [v]);
+    }
+    const images = [];
+    const places = new Set();
+    const seen = new Set();
+    for (const img of all(article, "img")) {
+      if (images.length >= MAX_IMAGES) break;
+      if (within(img, X_QUOTE)) continue;
+      const url = xMedia(img.currentSrc || img.src);
+      const path = url && new NativeURL(url).pathname;
+      // A video's cover lives under /media/ too.
+      if (!url || covers.has(path) || seen.has(path)) continue;
+      seen.add(path);
+      const link = attr(within(img, "a[href*='/photo/']"), "href") || "";
+      const m = link.match(/\/photo\/(\d{1,2})/);
+      if (m) places.add(parseInt(m[1], 10));
+      apply(arrayPush, images, [url]);
+    }
+    const total = images.length + videos.length;
+    if (!total) return null;
+    const post = xPost(article);
+    if (!post) return null;
+    let clips = [];
+    if (videos.length === 1 && (gifs || !images.length)) {
+      // The post's own page: alone it is one video, and a GIF has no other.
+      clips = [post.url];
+    } else if (videos.length > gifs) {
+      // /video/N counts the photos too: the places no photo takes.
+      for (let n = 1; n <= total && clips.length < videos.length; n += 1)
+        if (places.size !== images.length || !places.has(n))
+          apply(arrayPush, clips, [`${post.url}/video/${n}`]);
+      // Without the photos' places the clips cannot be told apart.
+      if (places.size !== images.length) clips = [post.url];
+    }
+    const caption = first(article, "[data-testid='tweetText'],div[lang]");
+    return {
+      url: post.url,
+      site: "x",
+      title:
+        (caption && !within(caption, X_QUOTE) && text(caption.textContent, 300)) ||
+        `@${post.user} on X`,
+      thumbnail:
+        images[0] || absolute(attr(videos[0], "poster") || "") || null,
+      images,
+      videos: images.length || clips.length > 1 ? clips : [],
+      total,
+    };
+  }
+
+  function syncX() {
+    let n = 0;
+    for (const article of all(document, X_POST)) {
+      if (n >= MAX_MEDIA) break;
+      if (!onScreen(apply(getRect, article, []))) continue;
+      // The player's own controls are a group as well.
+      const reply = first(
+        article,
+        "[role='group'] [data-testid='reply'],[role='group'] button[aria-label*='Reply'],[role='group'] button[aria-label*='Balas']",
+      );
+      const row = reply && within(reply, "[role='group']");
+      if (!row) continue;
+      if (syncPost(rowEnd(row), () => describeX(article), 34, reply)) n += 1;
+    }
+  }
+
+  // Reddit: the post element states its address, title and kind.
+  const REDDIT_POST = "shreddit-post";
+
+  function redditPosts() {
+    const out = [];
+    for (const post of all(document, REDDIT_POST)) {
+      if (out.length >= MAX_MEDIA) break;
+      if (onScreen(apply(getRect, post, []))) apply(arrayPush, out, [post]);
+    }
+    return out;
+  }
+
+  function redditUrl(post) {
+    const url = absolute(attr(post, "permalink") || "");
+    if (!url) return null;
+    const u = new NativeURL(url);
+    return /^\/(r|user)\/[\w-]+\/comments\/\w+/.test(u.pathname)
+      ? here().origin + u.pathname
+      : null;
+  }
+
+  const redditImage = (raw) => {
+    const url = raw && absolute(raw);
+    if (!url) return null;
+    const host = new NativeURL(url).hostname;
+    return host === "i.redd.it" || host === "preview.redd.it" ? url : null;
+  };
+
+  // The widest address an <img> names, also while it waits to be loaded.
+  function lazyImageUrl(img, admit) {
+    let best = null;
+    let bestWidth = -1;
+    for (const name of ["src", "data-lazy-src", "data-src"]) {
+      const url = admit(attr(img, name));
+      if (url && bestWidth < 0) {
+        best = url;
+        bestWidth = 0;
+      }
+    }
+    for (const name of ["srcset", "data-lazy-srcset", "data-srcset"]) {
+      // Split between candidates only: an address may hold a comma.
+      for (const part of (attr(img, name) || "").split(/,\s+/)) {
+        const [src, size] = part.trim().split(/\s+/);
+        const width = parseInt(size || "", 10) || 0;
+        const url = src && width > bestWidth ? admit(src) : null;
+        if (url) {
+          best = url;
+          bestWidth = width;
+        }
+      }
+    }
+    return best;
+  }
+
+  // `preview.redd.it/a-title-v0-<id>.jpg` and `i.redd.it/<id>.jpg` are one.
+  const redditId = (url) =>
+    new NativeURL(url).pathname.replace(/^\/(?:.*-v0-)?/, "").split(".")[0];
+
+  function describeReddit(post) {
+    if (!post || !post.isConnected) return null;
+    const url = redditUrl(post);
+    if (!url) return null;
+    const kind = attr(post, "post-type") || "";
+    const images = [];
+    const seen = new Set();
+    const add = (found) => {
+      if (!found || images.length >= MAX_IMAGES || seen.has(redditId(found)))
+        return;
+      seen.add(redditId(found));
+      apply(arrayPush, images, [found]);
+    };
+    const carousel = first(post, "gallery-carousel");
+    const player = !!first(post, "shreddit-player,shreddit-player-2,video");
+    const video = kind === "video" || (player && !carousel);
+    let slides = 0;
+    if (!video) {
+      const linked = redditImage(attr(post, "content-href"));
+      if (!carousel && linked) add(linked);
+      if (carousel) {
+        for (const li of all(carousel, "li")) if (first(li, "img")) slides += 1;
+        for (const img of all(carousel, "img"))
+          add(lazyImageUrl(img, redditImage));
+      } else if (!images.length && kind !== "text" && kind !== "link") {
+        for (const img of all(post, "img")) {
+          if (within(img, "[slot='credit-bar'],a[href^='/user/']")) continue;
+          add(lazyImageUrl(img, redditImage));
+          if (images.length) break;
+        }
+      }
+      if (!images.length) return null;
+    }
+    return {
+      url,
+      site: "reddit",
+      title: text(attr(post, "post-title"), 300) || pageTitle(),
+      thumbnail: images[0] || null,
+      images,
+      videos: [],
+      total: Math.max(slides, images.length),
+    };
+  }
+
+  function syncReddit() {
+    for (const post of redditPosts()) {
+      // The row is in the post's own (open) shadow root.
+      const row =
+        post.shadowRoot &&
+        post.shadowRoot.querySelector(
+          "[data-testid='action-row'],.shreddit-post-container",
+        );
+      syncPost(rowEnd(row), () => describeReddit(post), 32, post);
+    }
+  }
+
+  // Facebook: a feed post is a numbered or labelled article; a comment is an
+  // article inside one. Reels and Watch have none: the nearest ancestor that
+  // holds the video.
+  const FB_POST =
+    "[aria-posinset],[data-pagelet^='FeedUnit'],[role='article'],[role='dialog']";
+  const FB_ACTION =
+    /^(share|bagikan|comment|leave a comment|komentar|komentari|beri komentar|tulis komentar|send this to friends.*|kirim ini ke teman.*)$/i;
+  const FB_CDN = /(^|\.)fbcdn\.net$/;
+
+  function facebookScope(control) {
+    let post = within(control, FB_POST);
+    if (post && within(post.parentElement, "[aria-posinset]"))
+      post = within(post.parentElement, "[aria-posinset]");
+    if (post) return post;
+    let node = control.parentElement;
+    for (let i = 0; node && i < 16; i += 1, node = node.parentElement)
+      if (first(node, "video")) return node;
+    return null;
+  }
+
+  const facebookPhotoLink = "a[href*='/photo'],a[href*='fbid=']";
+
+  function describeFacebook(scope) {
+    if (!scope.isConnected) return null;
+    const video = first(scope, "video");
+    const images = [];
+    const seen = new Set();
+    let more = 0;
+    for (const link of all(scope, facebookPhotoLink)) {
+      // A comment's own picture is not the post's.
+      const holder = within(link, "[role='article']");
+      if (holder && holder !== scope && !holder.matches("[aria-posinset]"))
+        continue;
+      // The last photo of a long post is covered by "+7".
+      const plus = (link.textContent || "").trim().match(/^\+\s?(\d{1,3})$/);
+      if (plus) more = parseInt(plus[1], 10);
+      const img = first(link, "img");
+      if (!img || images.length >= MAX_IMAGES) continue;
+      const r = apply(getRect, img, []);
+      if (Math.max(r.width, img.naturalWidth || 0) < 120) continue;
+      const url = cdnImage(img, FB_CDN);
+      const path = url && new NativeURL(url).pathname;
+      if (!url || seen.has(path)) continue;
+      seen.add(path);
+      apply(arrayPush, images, [url]);
+    }
+    if (!images.length && !video) return null;
+    let clip = video && facebookUrl(video);
+    let own = clip;
+    for (const a of own ? [] : all(scope, "a[href]")) {
+      const href = attr(a, "href") || "";
+      if (/\/posts\/|\/permalink|story_fbid=|\/photo|fbid=/.test(href)) {
+        const url = absolute(href);
+        if (url && new NativeURL(url).hostname.endsWith("facebook.com")) {
+          own = url;
+          // A post's page is read for its video too; a photo's is not.
+          if (video && /\/posts\/|\/permalink|story_fbid=/.test(href))
+            clip = url;
+          break;
+        }
+      }
+    }
+    own = own || absolute(here().href);
+    if (!own) return null;
+    const message = first(
+      scope,
+      "[data-ad-preview='message'],[data-ad-comet-preview='message']",
+    );
+    return {
+      url: own,
+      site: "facebook",
+      title: (message && text(message.textContent, 300)) || pageTitle(),
+      thumbnail: images[0] || null,
+      images,
+      videos: images.length && clip ? [clip] : [],
+      total: images.length + more + (video ? 1 : 0),
+      blocked: video && !clip ? "blob_video" : null,
+    };
+  }
+
+  // Posts whose row carries our button now: their media never floats too.
+  let anchoredPosts = new Set();
+
+  function syncFacebook() {
+    anchoredPosts = new Set();
+    let n = 0;
+    const rows = new Set();
+    for (const control of all(document, "[role='button']")) {
+      if (n >= MAX_MEDIA) break;
+      const label = (attr(control, "aria-label") || "").trim();
+      const own = label || (control.textContent || "").trim();
+      if (own.length > 60 || !FB_ACTION.test(own)) continue;
+      if (!onScreen(apply(getRect, control, []))) continue;
+      const scope = facebookScope(control);
+      // Comment and Share sit in one row: the button goes once, at its end.
+      if (!scope || anchoredPosts.has(scope)) continue;
+      const unit = actionUnit(control, hasButton);
+      const row = unit && unit.parentElement;
+      if (!row || rows.has(row)) continue;
+      rows.add(row);
+      if (syncPost(rowEnd(row), () => describeFacebook(scope), 36, control)) {
+        anchoredPosts.add(scope);
+        n += 1;
+      }
+    }
+  }
+
+  // Threads: every post is one pressable container; its icons are named by
+  // their <title>, or a label.
+  const THREADS_POST = "[data-pressable-container='true']";
+  const THREADS_LINK = /^\/(@[\w.]{1,40})\/post\/([\w-]{5,40})/;
+
+  function describeThreads(scope) {
+    if (!scope.isConnected) return null;
+    let post = null;
+    for (const a of all(scope, "a[href*='/post/']")) {
+      if (!ownItem(a, scope, THREADS_POST)) continue;
+      const url = absolute(attr(a, "href") || "");
+      post = url && new NativeURL(url).pathname.match(THREADS_LINK);
+      if (post) break;
+    }
+    post = post || here().pathname.match(THREADS_LINK);
+    if (!post) return null;
+    const images = [];
+    const seen = new Set();
+    for (const img of all(scope, "img")) {
+      if (images.length >= MAX_IMAGES) break;
+      if (!ownItem(img, scope, THREADS_POST)) continue;
+      // An avatar is a big file shown small.
+      if (apply(getRect, img, []).width < 100) continue;
+      if (/profile picture|foto profil/i.test(attr(img, "alt") || "")) continue;
+      const url = bestImageUrl(img);
+      const path = url && new NativeURL(url).pathname;
+      if (!url || seen.has(path)) continue;
+      seen.add(path);
+      apply(arrayPush, images, [url]);
+    }
+    const videos = [];
+    let count = 0;
+    for (const v of all(scope, "video")) {
+      if (!ownItem(v, scope, THREADS_POST)) continue;
+      count += 1;
+      const file = fileOf(v);
+      if (file) apply(arrayPush, videos, [file]);
+    }
+    if (!images.length && !count) return null;
+    return {
+      url: `${here().origin}/${post[1]}/post/${post[2]}`,
+      site: "threads",
+      title: `${post[1]} on Threads`,
+      thumbnail: images[0] || null,
+      images,
+      videos,
+      total: images.length + count,
+      blocked: count > videos.length ? "blob_video" : null,
+    };
+  }
+
+  function syncThreads() {
+    let n = 0;
+    for (const svg of all(document, `${THREADS_POST} svg`)) {
+      if (n >= MAX_MEDIA) break;
+      const title = first(svg, "title");
+      const label = attr(svg, "aria-label") || (title && title.textContent);
+      if (!SHARE_LABEL.test((label || "").trim())) continue;
+      const control = within(svg, "[role='button'],button");
+      const scope = control && within(control, THREADS_POST);
+      if (!scope || !onScreen(apply(getRect, control, []))) continue;
+      const unit = actionUnit(control, hasButton);
+      if (syncPost(unit, () => describeThreads(scope), 36, svg)) n += 1;
+    }
+  }
+
   function syncAnchored() {
     for (const own of owned) {
       if (!own.isConnected) owned.delete(own);
@@ -1294,21 +1808,41 @@
     else if (s === "youtube") syncYoutube();
     else if (s === "tiktok") syncTiktok();
     else if (s === "spotify") syncSpotify();
+    else if (s === "x") syncX();
+    else if (s === "reddit") syncReddit();
+    else if (s === "facebook") syncFacebook();
+    else if (s === "threads") syncThreads();
   }
 
-  // ── The floating button: Facebook and plain <video> pages ─────────────
-  // Sites with an action bar get their button there and never this one.
+  // ── The floating button: plain <video> pages ──────────────────────────
+  // Sites with an action bar get their button there and never this one. On
+  // Facebook and Reddit a post whose row was not found (a layout without
+  // one) still gets it, so its video is never left without a button.
 
   function floats() {
     const s = site();
-    return s === "facebook" || s === "video";
+    return s === "facebook" || s === "reddit" || s === "video";
   }
 
-  function ensureFloat() {
-    if (host) return;
-    host = downloadButton(
+  function hasAnchored(el) {
+    if (site() === "reddit") {
+      const root = el.shadowRoot;
+      return !!root && !!root.querySelector("zephium-post-download");
+    }
+    if (site() !== "facebook") return false;
+    for (const scope of anchoredPosts)
+      if (scope.isConnected && scope.contains(el)) return true;
+    return false;
+  }
+
+  function floatingButton(tag, clickKind, media) {
+    const own = downloadButton(
       {
-        tag: "zephium-media-grabber",
+        tag,
+        clickKind,
+        ...(clickKind === "image"
+          ? { title: "Download image", ariaLabel: "Download image" }
+          : {}),
         display: "block",
         size: 36,
         icon: 18,
@@ -1319,9 +1853,9 @@
         blur: "blur(12px) saturate(1.4)",
         hover: "rgba(18, 18, 22, 0.9)",
       },
-      () => (current ? describe(current) : null),
+      media,
     );
-    css(host, {
+    css(own, {
       position: "fixed",
       "z-index": "2147483646",
       top: "0",
@@ -1330,6 +1864,14 @@
       "pointer-events": "none",
       transition: REDUCED && REDUCED.matches ? "none" : "opacity 140ms ease",
     });
+    return own;
+  }
+
+  function ensureFloat() {
+    if (host) return;
+    host = floatingButton("zephium-media-grabber", "quick", () =>
+      current ? describe(current) : null,
+    );
     apply(addListener, host, [
       "pointerenter",
       () => {
@@ -1355,20 +1897,25 @@
     );
   }
 
-  function place(el) {
-    ensureFloat();
+  // Puts a floating button in the corner of `el`.
+  function float(own, el, leftSide) {
     const parent = document.fullscreenElement || document.documentElement;
-    if (host.parentNode !== parent) parent.append(host);
+    if (own.parentNode !== parent) parent.append(own);
     const r = apply(getRect, el, []);
-    const width = host.offsetWidth || 36;
-    const left = vertical(r) ? r.left + INSET : r.right - width - INSET;
+    const width = own.offsetWidth || 36;
+    const left = leftSide ? r.left + INSET : r.right - width - INSET;
     const top = Math.max(r.top, 0) + INSET;
-    host.style.setProperty(
+    own.style.setProperty(
       "transform",
       `translate(${Math.max(4, Math.round(left))}px, ${Math.max(4, Math.round(top))}px)`,
       "important",
     );
-    css(host, { opacity: "1", display: "block", "pointer-events": "auto" });
+    css(own, { opacity: "1", display: "block", "pointer-events": "auto" });
+  }
+
+  function place(el) {
+    ensureFloat();
+    float(host, el, vertical(apply(getRect, el, [])));
     host.setAttribute("data-on", "");
   }
 
@@ -1380,9 +1927,191 @@
     current = null;
   }
 
+  // ── One image: searches, and any other page ───────────────────────────
+
+  const IMAGE_FILE = /\.(jpe?g|png|webp|gif|avif|bmp)$/i;
+
+  function imageSearch() {
+    const page = here();
+    const h = page.hostname.toLowerCase().replace(/^www\./, "");
+    const q = page.searchParams;
+    if (/^google\.(com|[a-z]{2}|com?\.[a-z]{2})$/.test(h))
+      return page.pathname === "/imgres" ||
+        (page.pathname === "/search" &&
+          (q.get("udm") === "2" || q.get("tbm") === "isch"))
+        ? "google"
+        : null;
+    if (h === "bing.com" || h === "cn.bing.com")
+      return page.pathname.startsWith("/images/") ? "bing" : null;
+    if (h === "duckduckgo.com")
+      return q.get("ia") === "images" || q.get("iax") === "images"
+        ? "duckduckgo"
+        : null;
+    return null;
+  }
+
+  function httpsUrl(raw) {
+    const url = raw ? absolute(raw) : null;
+    return url && url.startsWith("https:") ? url : null;
+  }
+
+  function param(link, name) {
+    const url = link && absolute(attr(link, "href") || "");
+    return url ? new NativeURL(url).searchParams.get(name) : null;
+  }
+
+  const inlineSource = (raw) => /^(data|blob):/i.test(raw || "");
+
+  // Google writes a result's address into its link only under the pointer,
+  // and swaps the open preview from a thumbnail to the image itself: read
+  // now, every time, never kept.
+  function googleImage(img) {
+    const link = within(img, "a[href*='imgurl=']");
+    const named = httpsUrl(param(link, "imgurl"));
+    if (named) return { url: named };
+    const src = img.currentSrc || img.src;
+    const url = httpsUrl(src);
+    const own =
+      url &&
+      /(^|\.)(gstatic\.com|google\.[a-z.]+|googleusercontent\.com)$/.test(
+        new NativeURL(url).hostname,
+      );
+    if (url && !own) return { url };
+    // Only a result may be refused aloud; a logo is not one.
+    return within(img, "[data-lpage],[data-docid]") ? { inline: true } : null;
+  }
+
+  function bingImage(img) {
+    const tile = within(img, "a[m],a[href*='mediaurl=']");
+    const raw = attr(tile, "m");
+    if (raw) {
+      try {
+        const url = httpsUrl(JSON.parse(raw).murl);
+        if (url) return { url };
+      } catch (_) {
+        // Not the tile's data: its link names the image as well.
+      }
+    }
+    const url =
+      httpsUrl(param(tile, "mediaurl")) || httpsUrl(img.currentSrc || img.src);
+    if (url) return { url };
+    return tile ? { inline: true } : null;
+  }
+
+  function duckImage(img) {
+    // The open result links the file; a tile only has DuckDuckGo's copy.
+    const panel = within(img, "aside,[role='dialog']");
+    for (const a of panel ? all(panel, "a[href]") : []) {
+      const url = httpsUrl(attr(a, "href"));
+      if (url && IMAGE_FILE.test(new NativeURL(url).pathname)) return { url };
+    }
+    const src = httpsUrl(img.currentSrc || img.src);
+    if (!src) return null;
+    const u = new NativeURL(src);
+    if (u.hostname !== "external-content.duckduckgo.com") return { url: src };
+    if (u.pathname.startsWith("/ip")) return null;
+    return { url: httpsUrl(u.searchParams.get("u")) || src };
+  }
+
+  function resolveImage(img) {
+    const search = imageSearch();
+    if (search === "google") return googleImage(img);
+    if (search === "bing") return bingImage(img);
+    if (search === "duckduckgo") return duckImage(img);
+    const url = lazyImageUrl(img, httpsUrl) || httpsUrl(img.currentSrc);
+    if (url) return { url };
+    return inlineSource(img.currentSrc || img.src) ? { inline: true } : null;
+  }
+
+  function describeImage(img) {
+    if (!img || !img.isConnected) return null;
+    const found = resolveImage(img);
+    if (!found) return null;
+    return {
+      // Only says which site: the browser knows the page itself, and a
+      // search's address can be longer than one may be.
+      url: `${here().origin}/`,
+      site: "video",
+      title: text(attr(img, "alt"), 300),
+      thumbnail: null,
+      images: found.url ? [found.url] : [],
+      videos: [],
+      total: 0,
+      blocked: found.inline ? "inline_image" : null,
+    };
+  }
+
+  // Images get the button where their setting says so, and never on a site
+  // that has its own.
+  const imagesOn = () =>
+    site() === "video" && (imageSearch() ? searchImages : webImages);
+
+  // The image under the pointer, whatever the page lays over it.
+  function pickImage() {
+    if (!pointer) return null;
+    const least = imageSearch() ? 80 : 160;
+    for (const el of apply(elementsAt, document, [pointer.x, pointer.y])) {
+      if (el instanceof HTMLVideoElement) return null;
+      if (!(el instanceof HTMLImageElement)) continue;
+      const r = apply(getRect, el, []);
+      if (r.width < least || r.height < least) continue;
+      // A tiny file stretched wide is a backdrop or a tracker.
+      if (el.naturalWidth && el.naturalWidth < least / 2) continue;
+      return describeImage(el) ? el : null;
+    }
+    return null;
+  }
+
+  function hideImage() {
+    if (imageHost) {
+      imageHost.removeAttribute("data-image-on");
+      css(imageHost, { opacity: "0", "pointer-events": "none" });
+    }
+    currentImage = null;
+  }
+
+  function updateImage() {
+    if (!imagesOn()) {
+      hideImage();
+      return;
+    }
+    const held = imageHovered && currentImage && currentImage.isConnected;
+    const next = held ? currentImage : pickImage();
+    if (!next || (host && host.hasAttribute("data-on"))) {
+      hideImage();
+      return;
+    }
+    currentImage = next;
+    if (!imageHost) {
+      imageHost = floatingButton("zephium-image-grabber", "image", () =>
+        describeImage(currentImage),
+      );
+      apply(addListener, imageHost, [
+        "pointerenter",
+        () => {
+          imageHovered = true;
+        },
+      ]);
+      apply(addListener, imageHost, [
+        "pointerleave",
+        () => {
+          imageHovered = false;
+          schedule();
+        },
+      ]);
+    }
+    float(imageHost, next, false);
+    imageHost.setAttribute("data-image-on", "");
+  }
+
   function update() {
     frame = 0;
     syncAnchored();
+    updateVideo();
+    updateImage();
+  }
+
+  function updateVideo() {
     if (!show || !floats()) {
       hide();
       return;
@@ -1401,6 +2130,8 @@
     place(next);
   }
 
+  const active = () => show || searchImages || webImages;
+
   function schedule() {
     if (!frame) frame = raf(update);
   }
@@ -1410,7 +2141,7 @@
     (event) => {
       if (!event.isTrusted) return;
       pointer = { x: event.clientX, y: event.clientY };
-      if (show) schedule();
+      if (active()) schedule();
     },
     { passive: true, capture: true },
   ]);
@@ -1420,7 +2151,7 @@
       // Left the window: nothing is under the pointer any more.
       if (!event.relatedTarget) {
         pointer = null;
-        if (show) schedule();
+        if (active()) schedule();
       }
     },
     { passive: true, capture: true },
@@ -1432,7 +2163,7 @@
       if (!(v instanceof HTMLVideoElement)) return;
       playing = v;
       playingUntil = Date.now() + 4000;
-      if (show) schedule();
+      if (active()) schedule();
     },
     true,
   ]);
@@ -1452,7 +2183,7 @@
       [
         type,
         () => {
-          if (show) schedule();
+          if (active()) schedule();
         },
         { passive: true, capture: true },
       ],
@@ -1462,7 +2193,7 @@
   // per frame, whatever the page churns).
   if (NativeMutationObserver) {
     const observer = new NativeMutationObserver(() => {
-      if (show) schedule();
+      if (active()) schedule();
     });
     const watch = () =>
       observer.observe(document.documentElement, {
@@ -1474,11 +2205,14 @@
       apply(addListener, document, ["DOMContentLoaded", watch, { once: true }]);
   }
 
-  function drain(enabled) {
+  function drain(enabled, onSearches, onPages) {
     show = enabled === true;
-    if (show) update();
+    searchImages = onSearches === true;
+    webImages = onPages === true;
+    if (active()) update();
     else {
       hide();
+      hideImage();
       syncAnchored();
     }
     const media = [];
@@ -1512,6 +2246,9 @@
     const one = (m, withImages) =>
       `{"url":${str(m.url)},"site":${str(m.site)},"title":${str(m.title)},"thumbnail":${str(m.thumbnail)}` +
       (withImages ? `,"images":${list(m.images)}` : "") +
+      (withImages && !m.tracks
+        ? `,"videos":${list(m.videos)},"total":${m.total >>> 0},"blocked":${str(m.blocked)}`
+        : "") +
       (withImages && m.tracks ? named(m) : "") +
       "}";
     let out = '{"media":[';
@@ -1519,7 +2256,9 @@
       out += (i ? "," : "") + one(media[i], false);
     out += '],"intents":[';
     for (let i = 0; i < batch.length; i += 1) {
-      const kind = batch[i].kind === "picker" ? "picker" : "quick";
+      const pressed = batch[i].kind;
+      const kind =
+        pressed === "picker" || pressed === "image" ? pressed : "quick";
       out += `${i ? "," : ""}{"kind":"${kind}","media":${one(batch[i].media, true)}}`;
     }
     return out + "]}";

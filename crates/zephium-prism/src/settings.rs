@@ -77,6 +77,10 @@ pub struct PrismSettings {
     pub youtube_space_cookies: bool,
     /// Show the floating Download button on videos.
     pub floating_button: bool,
+    /// Show the Download button on image search results.
+    pub image_button_search: bool,
+    /// Show it on the images of any other page. Off by default.
+    pub image_button_web: bool,
     pub subtitles: bool,
     /// Ask the fallback REST API when yt-dlp cannot read a TikTok or
     /// Instagram post. Off until the person turns it on.
@@ -110,6 +114,8 @@ impl Default for PrismSettings {
             use_space_cookies_for_media: true,
             youtube_space_cookies: false,
             floating_button: true,
+            image_button_search: true,
+            image_button_web: false,
             subtitles: false,
             fallback_api_enabled: false,
             fallback_api_base_url: crate::fallback::DEFAULT_FALLBACK_BASE.into(),

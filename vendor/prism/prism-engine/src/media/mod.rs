@@ -157,6 +157,7 @@ pub async fn list_variants(
             message: format!("TLS setup failed: {e}"),
         })?,
         pool_max_idle: 1,
+        public_only: None,
     };
     let client = build_client(&spec)?;
     let headers = base_headers(
@@ -720,6 +721,7 @@ async fn run_inner(
             .unwrap_or_else(|| cfg.user_agent.clone()),
         tls: engine.tls().map_err(fail)?,
         pool_max_idle: connections,
+        public_only: None,
     };
     let client = build_client(&spec).map_err(fail)?;
     let headers = StreamHeaders::new(

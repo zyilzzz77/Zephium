@@ -44,6 +44,8 @@ const settings: PrismSettings = {
   use_space_cookies_for_media: true,
   youtube_space_cookies: false,
   floating_button: true,
+  image_button_search: true,
+  image_button_web: false,
   subtitles: false,
   fallback_api_enabled: false,
   fallback_api_base_url: "https://api.neoxr.eu",
@@ -113,6 +115,25 @@ test("Enter on a slider leaves it draggable", async () => {
   const { width } = concurrent().element().getBoundingClientRect();
   await userEvent.click(concurrent(), { position: { x: width - 1, y: 11 } });
   await expect.poll(() => sent(0)?.max_concurrent).toBe(10);
+});
+
+test("images have their own two switches: on for searches, off for the rest of the web", async () => {
+  const answers = held();
+  render(PrismDownloadSettings, { profile: PROFILE });
+  const search = page.getByRole("switch", {
+    name: "Show Download button on images in image search",
+  });
+  const web = page.getByRole("switch", { name: "Show Download button on images on other sites" });
+  await expect.element(search).toBeChecked();
+  await expect.element(web).not.toBeChecked();
+  await userEvent.click(web);
+  expect(sent(0)).toMatchObject({
+    image_button_search: true,
+    image_button_web: true,
+    floating_button: true,
+  });
+  answers[0]?.(sent(0) ?? null);
+  await expect.poll(() => prism.settings()?.image_button_web).toBe(true);
 });
 
 test("a second change waits for the first and keeps it", async () => {

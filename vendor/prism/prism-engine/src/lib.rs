@@ -41,6 +41,7 @@ mod limiter;
 mod media;
 mod parts;
 mod progress;
+pub mod public;
 mod request;
 mod resume;
 mod segmented;
@@ -68,7 +69,7 @@ pub use progress::{
 };
 pub use request::{
     AuthScheme, ChecksumAlgo, ConflictPolicy, Credentials, Destination, DownloadRequest,
-    ExpectedChecksum, HttpMethod, HttpPreference, MediaKind, MediaRequest, ProxyConfig,
+    ExpectedChecksum, HttpMethod, HttpPreference, MediaKind, MediaRequest, PageFile, ProxyConfig,
     VariantProbeRequest, VariantSelection,
 };
 pub use resume::{MediaResumeState, RESUME_STATE_VERSION, ResumeKind, ResumeState, SegmentState};

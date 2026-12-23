@@ -1388,6 +1388,33 @@ async fn web_page_instead_of_the_file_is_an_error() {
     assert_eq!(sha256_file(&done.path), expected_sha256(4, size));
 }
 
+/// Zephium patch: a picture a page named is saved under the type the server sent; an error page
+/// or a program never is, and nothing on this computer is reachable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_file_must_be_what_it_says() {
+    init_tracing();
+    let srv = default_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let start = |kind: &str, public_only: bool| {
+        let url = srv.url(&format!("/file/photo.jpg?size=5000&seed=3&type={kind}"));
+        let mut req = request(&url, dir.path(), 4);
+        req.destination.file_name = Some("My photo.jpg".into());
+        req.page_file = Some(prism_engine::PageFile::Image);
+        req.public_only = public_only;
+        engine().start(req, None, vec![])
+    };
+    for kind in ["text/html", "application/x-msdownload", "image/svg%2Bxml"] {
+        let e = wait(&start(kind, false), 30).await.unwrap_err();
+        assert_eq!(e, EngineError::WebPage, "{kind}");
+    }
+    let e = wait(&start("image/webp", true), 30).await.unwrap_err();
+    assert_eq!(e, EngineError::NotPublic);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    let done = wait(&start("image/webp", false), 30).await.unwrap();
+    assert_eq!(done.path, dir.path().join("My photo.webp"));
+    assert_eq!(sha256_file(&done.path), expected_sha256(3, 5000));
+}
+
 /// Parts of a file read with range requests: the first read learns the size, a transfer cut off
 /// on the way continues where it stopped, a server without ranges is told apart, and a file
 /// that changes between two reads is an error, not mixed bytes.

@@ -103,6 +103,8 @@ pub const MAX_VIEW_SEGMENTS: usize = 32;
 pub enum PrismErrorCode {
     Network,
     Server,
+    /// The server refused to hand the file over (403).
+    Forbidden,
     Authentication,
     LinkExpired,
     NotAFile,
@@ -121,6 +123,7 @@ impl PrismErrorCode {
         match self {
             Self::Network => "network",
             Self::Server => "server",
+            Self::Forbidden => "forbidden",
             Self::Authentication => "authentication",
             Self::LinkExpired => "link_expired",
             Self::NotAFile => "not_a_file",
@@ -139,6 +142,7 @@ impl PrismErrorCode {
         Some(match value {
             "network" => Self::Network,
             "server" => Self::Server,
+            "forbidden" => Self::Forbidden,
             "authentication" => Self::Authentication,
             "link_expired" => Self::LinkExpired,
             "not_a_file" => Self::NotAFile,
@@ -157,6 +161,7 @@ impl PrismErrorCode {
     pub(crate) fn from_engine(error: &prism_engine::EngineError) -> Self {
         use prism_engine::EngineError as E;
         match error {
+            E::Http { status: 403 } => Self::Forbidden,
             E::Http { .. } => Self::Server,
             E::Network { .. } | E::Timeout => Self::Network,
             E::NoSpace { .. } => Self::DiskFull,
@@ -165,7 +170,7 @@ impl PrismErrorCode {
             E::AuthRequired => Self::Authentication,
             E::LinkExpired => Self::LinkExpired,
             E::BrowserCheck | E::WebPage => Self::NotAFile,
-            E::InvalidUrl { .. } | E::RangeNotSupported => Self::Unsupported,
+            E::InvalidUrl { .. } | E::NotPublic | E::RangeNotSupported => Self::Unsupported,
             _ => Self::Internal,
         }
     }

@@ -42,6 +42,10 @@ paths = ["prism-video/src/model.rs"]
 name = "release tag checks for tool and upstream updates"
 paths = ["prism-video/src/lib.rs"]
 
+[[patch_sets]]
+name = "files a web page names: public https only, media type checked"
+paths = ["prism-engine/src/public.rs", "prism-engine/src/request.rs", "prism-engine/src/filename.rs", "prism-engine/src/error.rs", "prism-engine/src/lib.rs", "prism-engine/src/small.rs", "prism-engine/src/media/mod.rs", "prism-engine/src/http/client.rs", "prism-engine/src/http/download.rs", "prism-engine/src/http/fetcher.rs", "prism-engine/src/http/mod.rs", "prism-engine/tests/http.rs"]
+
 [release_gates]
 standalone_test = "cargo test --manifest-path vendor/prism/Cargo.toml --locked"
 standalone_clippy = "cargo clippy --manifest-path vendor/prism/Cargo.toml --locked --all-targets"

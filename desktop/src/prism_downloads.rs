@@ -20,16 +20,20 @@ use zephium_app::Handle;
 use zephium_core::downloads::{DownloadPreferences, DownloadStoreCall, DownloadStoreReply};
 use zephium_core::ids::{ItemId, ProfileId, SpaceId};
 use zephium_core::ports::store::Store as _;
-use zephium_engine::{MediaGrabObserved, MediaIntentKind, WebviewEngine};
+use zephium_engine::{
+    GrabBlocked, GrabbedMedia, MediaGrabButtons, MediaGrabObserved, MediaIntentKind, WebviewEngine,
+};
 use zephium_prism::{
     AudioBatch, AudioCollection, CollectionType, FileStart, MediaProbeView, MediaRefusal,
-    MediaSite, MediaStart, PrismJobView, PrismManager, PrismProxy, PrismProxyMode, PrismSettings,
-    PrismStatus, PrismStorePort, ToolInstallProgress, ToolsView, VideoPreset,
+    MediaSite, MediaStart, PageFile, PageSource, PostClip, PrismJobView, PrismManager, PrismProxy,
+    PrismProxyMode, PrismSettings, PrismStatus, PrismStorePort, ToolInstallProgress, ToolsView,
+    VideoPreset,
 };
 
 use crate::{authorize, emit_to_privileged, shutdown_started, CallerPolicy, APP_STORE, MAIN_LABEL};
 
 pub(crate) mod fallback;
+mod images;
 
 const EVENT_JOB: &str = "zephium:prism-job";
 const EVENT_TOOLS: &str = "zephium:prism-tools";
@@ -42,6 +46,8 @@ const COOKIE_TIMEOUT: Duration = Duration::from_secs(3);
 const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(10);
 const JOB_EVENT_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_PENDING_QUICK: usize = 16;
+/// Most clips of one post handed to yt-dlp (X allows four items a post).
+const MAX_POST_CLIPS: usize = 4;
 /// One-click intents come from page-world script, which a page can forge:
 /// at most one per tab in this interval is honored.
 const QUICK_INTERVAL: Duration = Duration::from_millis(1500);
@@ -206,6 +212,27 @@ pub(crate) enum PrismNoticeKind {
     /// yt-dlp could not read a TikTok or Instagram post (a TikTok photo
     /// post, a login wall) and the Space has no fallback API turned on.
     FallbackOff,
+    /// Every item of a post is being saved.
+    PostStarted,
+    /// Only some items of a post could be saved (`counts`).
+    PostPartial,
+    /// The post's video is only fed from the page's memory.
+    VideoUnsupported,
+    ImageStarted,
+    /// The image's server refused it (403).
+    ImageForbidden,
+    /// The server answered with something that is no image.
+    ImageNotAnImage,
+    /// The image is kept inside the page itself (`data:` or `blob:`).
+    ImageInline,
+    ImageFailed,
+}
+
+/// How many of a post's items are saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub(crate) struct PostCounts {
+    pub saved: u32,
+    pub total: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
@@ -214,6 +241,7 @@ pub(crate) struct PrismNotice {
     pub site: Option<MediaSite>,
     pub title: Option<String>,
     pub job_id: Option<String>,
+    pub counts: Option<PostCounts>,
 }
 
 fn emit_notice(notice: PrismNotice) {
@@ -233,6 +261,7 @@ fn started_notice(job: &PrismJobView, title: Option<String>) -> PrismNotice {
         site: job.media_site,
         title,
         job_id: Some(job.id.clone()),
+        counts: None,
     }
 }
 
@@ -250,6 +279,7 @@ fn emit_tools(status: Option<ToolsView>, progress: Option<ToolInstallProgress>, 
 
 /// Status changes go out at once; byte progress at most every 200 ms.
 fn emit_job(job: PrismJobView) {
+    images::job_changed(&job);
     let due = {
         let mut last = last_emitted().lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
@@ -445,7 +475,14 @@ pub(crate) fn init(app: AppHandle, data_dir: &std::path::Path) {
         Arc::new(|observed| {
             tauri::async_runtime::spawn(async move { media_observed(observed).await });
         }),
-        Arc::new(|profile| cached_settings(profile).floating_button),
+        Arc::new(|profile| {
+            let settings = cached_settings(profile);
+            MediaGrabButtons {
+                videos: settings.floating_button,
+                search_images: settings.image_button_search,
+                web_images: settings.image_button_web,
+            }
+        }),
     );
 }
 
@@ -475,6 +512,7 @@ fn take_browser_download_with(
         site: None,
         title: None,
         job_id: None,
+        counts: None,
     };
     let Ok(url) = zephium_prism::validate_url(&request.url) else {
         note("handoff refused: url");
@@ -497,6 +535,7 @@ fn take_browser_download_with(
             cookies: request.cookies,
             referer: None,
             user_agent: None,
+            page: None,
         },
     ) {
         Ok(job) => PrismNotice {
@@ -504,37 +543,13 @@ fn take_browser_download_with(
             site: None,
             title: Some(job.file_name.clone()),
             job_id: Some(job.id),
+            counts: None,
         },
         Err(_) => {
             note("handoff refused: queue");
             refused()
         }
     }
-}
-
-/// A post's image address, if it is one: `https` on the site's own image
-/// CDN. The page names it, so nothing else is fetched this way.
-fn photo_url(raw: &str, site: MediaSite) -> Option<zephium_prism::Url> {
-    const INSTAGRAM: &[&str] = &["cdninstagram.com", "fbcdn.net"];
-    const TIKTOK: &[&str] = &[
-        "tiktokcdn.com",
-        "tiktokcdn-us.com",
-        "tiktokcdn-eu.com",
-        "ibyteimg.com",
-        "byteimg.com",
-        "tiktokv.com",
-    ];
-    let cdns = match site {
-        MediaSite::Instagram => INSTAGRAM,
-        MediaSite::Tiktok => TIKTOK,
-        _ => return None,
-    };
-    let url = zephium_prism::validate_url(raw).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    let cdn = cdns
-        .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")));
-    (url.scheme() == "https" && cdn).then_some(url)
 }
 
 /// The post's own code or id: `Instagram C1abc`, `TikTok 7350…`.
@@ -544,7 +559,8 @@ fn post_label(post: &str) -> Option<String> {
     let mut parts = post.path_segments()?;
     let code = loop {
         match parts.next()? {
-            "p" | "reel" | "reels" | "tv" | "video" | "photo" => break parts.next()?,
+            "p" | "reel" | "reels" | "tv" | "video" | "photo" | "status" | "comments" | "post"
+            | "posts" | "permalink" => break parts.next()?,
             _ => {}
         }
     };
@@ -556,6 +572,10 @@ fn post_label(post: &str) -> Option<String> {
     let name = match site {
         MediaSite::Instagram => "Instagram",
         MediaSite::Tiktok => "TikTok",
+        MediaSite::X => "X",
+        MediaSite::Reddit => "Reddit",
+        MediaSite::Threads => "Threads",
+        MediaSite::Facebook => "Facebook",
         _ => return None,
     };
     valid.then(|| format!("{name} {code}"))
@@ -571,40 +591,33 @@ fn post_base(title: Option<&str>, post: &str) -> String {
         .unwrap_or_else(|| "Post".into())
 }
 
-/// An image's extension from its address, else `jpg`.
-fn image_ext(url: &zephium_prism::Url) -> String {
-    url.path()
-        .rsplit('.')
-        .next()
-        .map(str::to_ascii_lowercase)
-        .filter(|e| matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp" | "heic"))
-        .unwrap_or_else(|| "jpg".into())
-}
-
-/// The Referer a site's CDN expects.
-fn site_referer(site: MediaSite) -> Option<String> {
-    match site {
-        MediaSite::Instagram => Some("https://www.instagram.com/".into()),
-        MediaSite::Tiktok => Some("https://www.tiktok.com/".into()),
-        _ => None,
-    }
+/// One item of a post, as a file to save.
+struct PostFile {
+    url: zephium_prism::Url,
+    alternate: Option<zephium_prism::Url>,
+    ext: String,
+    kind: PageFile,
 }
 
 /// Saves a post's items as files with the download engine, `<base>_01.jpg`
 /// … in order: the CDN addresses are signed and public, so no cookies go
-/// with them. Answers with the first job, after one notice for all.
+/// with them. Answers with the first job, after one notice for all; `total`
+/// is how many items the post has, so what is left out is said.
 async fn save_post(
     profile: ProfileId,
     site: MediaSite,
     base: &str,
-    items: Vec<(zephium_prism::Url, String)>,
+    items: Vec<PostFile>,
+    elsewhere: usize,
+    total: usize,
 ) -> Option<zephium_prism::PrismJobView> {
     let (Some(manager), Some(dir)) = (manager(), destination_of(profile).await) else {
         return None;
     };
     let mut first = None;
     let mut saved = 0usize;
-    for (index, (url, ext)) in items
+    let total = total.max(items.len() + elsewhere);
+    for (index, item) in items
         .into_iter()
         .take(zephium_prism::MAX_SLIDES)
         .enumerate()
@@ -612,12 +625,18 @@ async fn save_post(
         match manager.start_file(
             profile,
             FileStart {
-                url,
+                url: item.url,
                 dir: dir.clone(),
-                file_name: Some(zephium_prism::slide_file_name(base, index, &ext)),
+                file_name: Some(zephium_prism::slide_file_name(base, index, &item.ext)),
                 cookies: None,
-                referer: site_referer(site),
+                referer: zephium_prism::site_referer(site).map(str::to_string),
                 user_agent: None,
+                page: Some(PageSource {
+                    kind: item.kind,
+                    site: Some(site),
+                    title: None,
+                    alternate: item.alternate,
+                }),
             },
         ) {
             Ok(job) => {
@@ -628,8 +647,13 @@ async fn save_post(
         }
     }
     let job = first?;
+    let counts = left_out(saved + elsewhere, total);
     emit_notice(PrismNotice {
-        kind: PrismNoticeKind::MediaStarted,
+        kind: if counts.is_some() {
+            PrismNoticeKind::PostPartial
+        } else {
+            PrismNoticeKind::PostStarted
+        },
         site: Some(site),
         title: Some(if saved > 1 {
             format!("{base} ({saved})")
@@ -637,18 +661,29 @@ async fn save_post(
             job.file_name.clone()
         }),
         job_id: Some(job.id.clone()),
+        counts,
     });
     Some(job)
 }
 
+/// The counts to show when fewer items are saved than the post has.
+fn left_out(saved: usize, total: usize) -> Option<PostCounts> {
+    (saved < total).then_some(PostCounts {
+        saved: saved as u32,
+        total: total as u32,
+    })
+}
+
 /// The page's own images of a post, as files to save.
-fn page_images(images: &[String], site: MediaSite) -> Vec<(zephium_prism::Url, String)> {
+fn page_images(images: &[String], site: MediaSite) -> Vec<PostFile> {
     images
         .iter()
-        .filter_map(|raw| photo_url(raw, site))
-        .map(|url| {
-            let ext = image_ext(&url);
-            (url, ext)
+        .filter_map(|raw| zephium_prism::post_photo(raw, site))
+        .map(|(url, alternate)| PostFile {
+            ext: zephium_prism::image_ext(&url),
+            url,
+            alternate,
+            kind: PageFile::Image,
         })
         .collect()
 }
@@ -669,8 +704,11 @@ async fn tab_user_agent(
     if !matches!(site, MediaSite::Tiktok | MediaSite::Instagram) {
         return None;
     }
+    tab_agent(profile, tab?).await
+}
+
+async fn tab_agent(profile: ProfileId, tab: ItemId) -> Option<String> {
     let engine = ENGINE.get()?.upgrade()?;
-    let tab = tab?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     engine.page_user_agent(
         tab,
@@ -786,14 +824,21 @@ async fn media_observed(observed: MediaGrabObserved) {
             }
             continue;
         }
-        // A post of several items (an Instagram post, a TikTok photo post):
-        // either button saves all of it, as there are no qualities to choose.
-        let photo_post = media.site == MediaSite::Tiktok && !intent.media.images.is_empty();
-        let post = photo_post
-            || zephium_prism::validate_url(&media.url)
-                .ok()
-                .is_some_and(|u| instagram_post(&u));
-        if post {
+        if intent.kind == MediaIntentKind::Image {
+            if !admit_quick(observed.tab_id, Instant::now()) {
+                note("image intent throttled");
+                continue;
+            }
+            images::image_download(
+                observed.storage_profile,
+                observed.tab_id,
+                intent.page.as_deref(),
+                &intent.media,
+            )
+            .await;
+            continue;
+        }
+        if saves_whole_post(media.site, intent.kind, &intent.media) {
             if !admit_quick(observed.tab_id, Instant::now()) {
                 note("post intent throttled");
                 continue;
@@ -802,7 +847,7 @@ async fn media_observed(observed: MediaGrabObserved) {
                 observed.storage_profile,
                 Some(observed.tab_id),
                 media,
-                &intent.media.images,
+                &intent.media,
             )
             .await;
             continue;
@@ -852,10 +897,88 @@ fn decide_media_intent(
         return MediaIntentAction::Picker;
     }
     match kind {
-        MediaIntentKind::Picker => MediaIntentAction::Picker,
+        MediaIntentKind::Picker | MediaIntentKind::Image => MediaIntentAction::Picker,
         MediaIntentKind::Quick if auto_download_on_button_click => MediaIntentAction::QuickDownload,
         MediaIntentKind::Quick => MediaIntentAction::Picker,
     }
+}
+
+/// Whether a press saves all of a post rather than one video. Shift+click
+/// and a right click ask for a video's qualities: photos have none, so with
+/// any in the post, or several clips, they save it like a plain click.
+fn saves_whole_post(site: MediaSite, kind: MediaIntentKind, named: &GrabbedMedia) -> bool {
+    let photos = !named.images.is_empty();
+    let several = photos || named.videos.len() > 1;
+    match site {
+        MediaSite::Tiktok => photos,
+        MediaSite::Instagram => {
+            zephium_prism::validate_url(&named.url).is_ok_and(|u| instagram_post(&u))
+                && (photos || kind != MediaIntentKind::Picker)
+        }
+        // yt-dlp has no reader for a Threads post.
+        MediaSite::Threads => true,
+        MediaSite::X | MediaSite::Reddit | MediaSite::Facebook => {
+            several || named.blocked.is_some()
+        }
+        MediaSite::Youtube | MediaSite::Spotify | MediaSite::Video => false,
+    }
+}
+
+/// Saves what the page shows of an X, Reddit, Facebook or Threads post: its
+/// photos, and the clips of it that are files, by the engine; its other
+/// clips by yt-dlp. Whatever could not be read is counted, not passed over.
+async fn page_post_download(
+    profile: ProfileId,
+    tab: Option<ItemId>,
+    media: DetectedMediaView,
+    named: &GrabbedMedia,
+) -> PrismStartResult {
+    let site = media.site;
+    let mut files = page_images(&named.images, site);
+    let mut pages = Vec::new();
+    for raw in &named.videos {
+        match zephium_prism::post_clip(raw, site) {
+            Some(PostClip::File(url)) => files.push(PostFile {
+                url,
+                alternate: None,
+                ext: "mp4".into(),
+                kind: PageFile::Video,
+            }),
+            Some(PostClip::Page(url)) if pages.len() < MAX_POST_CLIPS => pages.push(url),
+            Some(PostClip::Page(_)) => note("post clip skipped: too many"),
+            None => note("post clip refused"),
+        }
+    }
+    if files.is_empty() && pages.is_empty() {
+        let kind = if named.blocked == Some(GrabBlocked::BlobVideo) {
+            PrismNoticeKind::VideoUnsupported
+        } else {
+            PrismNoticeKind::Refused
+        };
+        emit_notice(PrismNotice {
+            kind,
+            site: Some(site),
+            title: media.title,
+            job_id: None,
+            counts: None,
+        });
+        return PrismStartResult::Refused;
+    }
+    let total = (named.total as usize).max(named.images.len() + named.videos.len());
+    let base = post_base(media.title.as_deref(), &media.url);
+    let mut first = None;
+    for page in &pages {
+        let clip = DetectedMediaView {
+            url: page.to_string(),
+            ..media.clone()
+        };
+        let result = quick_download(profile, tab, clip, None).await;
+        first.get_or_insert(result);
+    }
+    if files.is_empty() {
+        return first.unwrap_or(PrismStartResult::Refused);
+    }
+    started(save_post(profile, site, &base, files, pages.len(), total).await)
 }
 
 /// Saves every item of a post. An Instagram post is read by yt-dlp first (it
@@ -866,8 +989,11 @@ async fn post_download(
     profile: ProfileId,
     tab: Option<ItemId>,
     media: DetectedMediaView,
-    images: &[String],
+    named: &GrabbedMedia,
 ) -> PrismStartResult {
+    if !matches!(media.site, MediaSite::Instagram | MediaSite::Tiktok) {
+        return page_post_download(profile, tab, media, named).await;
+    }
     let Some(manager) = manager() else {
         return PrismStartResult::Refused;
     };
@@ -876,9 +1002,11 @@ async fn post_download(
     };
     let site = media.site;
     let base = post_base(media.title.as_deref(), url.as_str());
-    let page = page_images(images, site);
+    let page = page_images(&named.images, site);
+    // What the page counts, else what it names: a refused address is told.
+    let on_page = (named.total as usize).max(named.images.len());
     if site == MediaSite::Tiktok && !page.is_empty() {
-        return started(save_post(profile, site, &base, page).await);
+        return started(save_post(profile, site, &base, page, 0, on_page).await);
     }
     let settings = settings_for(profile);
     let cookies = space_cookies(profile, tab, url.as_str(), settings.space_cookies_for(site)).await;
@@ -893,16 +1021,35 @@ async fn post_download(
     };
     match resolved {
         Some(zephium_prism::PostMedia::Single) => quick_download(profile, tab, media, None).await,
-        Some(zephium_prism::PostMedia::Slides { title, slides }) => {
+        Some(zephium_prism::PostMedia::Slides {
+            title,
+            slides,
+            skipped,
+        }) => {
             let base = media
                 .title
                 .as_deref()
                 .map(|_| base.clone())
                 .unwrap_or_else(|| post_base(title.as_deref(), url.as_str()));
-            let items = slides.into_iter().map(|s| (s.url, s.ext)).collect();
-            started(save_post(profile, site, &base, items).await)
+            let total = slides.len() + skipped;
+            let items = slides
+                .into_iter()
+                .map(|s| PostFile {
+                    url: s.url,
+                    alternate: None,
+                    ext: s.ext,
+                    kind: if s.video {
+                        PageFile::Video
+                    } else {
+                        PageFile::Image
+                    },
+                })
+                .collect();
+            started(save_post(profile, site, &base, items, 0, total).await)
         }
-        None if !page.is_empty() => started(save_post(profile, site, &base, page).await),
+        None if !page.is_empty() => {
+            started(save_post(profile, site, &base, page, 0, on_page).await)
+        }
         // Nothing to save directly: the media download says why.
         None => quick_download(profile, tab, media, None).await,
     }
@@ -985,6 +1132,7 @@ async fn quick_download(
             site: Some(media.site),
             title: media.title,
             job_id: None,
+            counts: None,
         });
         return PrismStartResult::NeedsTools;
     }
@@ -1105,6 +1253,7 @@ pub(crate) async fn prism_download_start(
                 cookies: None,
                 referer: None,
                 user_agent: None,
+                page: None,
             },
         ) {
             Ok(job) => PrismStartResult::Started { job: Box::new(job) },
@@ -1626,6 +1775,7 @@ async fn start_pending(
             site: None,
             title: None,
             job_id: None,
+            counts: None,
         },
     }
 }
@@ -1788,6 +1938,8 @@ mod tests {
 
     #[test]
     fn post_images_are_saved_only_from_the_sites_own_cdn() {
+        let photo_url = |raw: &str, site| zephium_prism::post_photo(raw, site).map(|(url, _)| url);
+        let image_ext = zephium_prism::image_ext;
         let ig = MediaSite::Instagram;
         assert!(photo_url(
             "https://scontent-sin6-1.cdninstagram.com/v/t51/1_n.jpg?oh=sig",
@@ -1809,6 +1961,67 @@ mod tests {
         assert_eq!(image_ext(&webp), "webp");
         let bare = photo_url("https://p16-sign-sg.tiktokcdn.com/obj/abc", tt).unwrap();
         assert_eq!(image_ext(&bare), "jpg");
+    }
+
+    #[test]
+    fn a_press_saves_a_whole_post_only_where_there_is_one() {
+        let named = |url: &str, images: usize, videos: usize| GrabbedMedia {
+            url: url.into(),
+            site: String::new(),
+            title: None,
+            thumbnail: None,
+            images: vec!["https://e.com/a.jpg".into(); images],
+            videos: vec!["https://e.com/v".into(); videos],
+            total: 0,
+            blocked: None,
+        };
+        let (quick, picker) = (MediaIntentKind::Quick, MediaIntentKind::Picker);
+        let ig = "https://www.instagram.com/p/C1/";
+        // Shift+click on a single Instagram video picks its quality.
+        assert!(saves_whole_post(
+            MediaSite::Instagram,
+            quick,
+            &named(ig, 0, 0)
+        ));
+        assert!(!saves_whole_post(
+            MediaSite::Instagram,
+            picker,
+            &named(ig, 0, 0)
+        ));
+        assert!(saves_whole_post(
+            MediaSite::Instagram,
+            picker,
+            &named(ig, 3, 0)
+        ));
+        let x = "https://x.com/a/status/1";
+        assert!(!saves_whole_post(MediaSite::X, quick, &named(x, 0, 0)));
+        assert!(!saves_whole_post(MediaSite::X, picker, &named(x, 0, 0)));
+        assert!(saves_whole_post(MediaSite::X, picker, &named(x, 1, 1)));
+        assert!(saves_whole_post(MediaSite::X, quick, &named(x, 0, 2)));
+        let th = "https://www.threads.com/@a/post/C1";
+        assert!(saves_whole_post(
+            MediaSite::Threads,
+            picker,
+            &named(th, 0, 1)
+        ));
+        let page = "https://example.com/";
+        assert!(!saves_whole_post(
+            MediaSite::Video,
+            quick,
+            &named(page, 2, 0)
+        ));
+    }
+
+    #[test]
+    fn a_post_saved_in_part_says_how_much() {
+        assert_eq!(left_out(5, 5), None);
+        assert_eq!(
+            left_out(5, 12),
+            Some(PostCounts {
+                saved: 5,
+                total: 12
+            })
+        );
     }
 
     #[test]

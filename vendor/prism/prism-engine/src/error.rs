@@ -57,6 +57,9 @@ pub enum EngineError {
     /// A web page came back where a file was expected (an error or check page).
     #[error("the server sent a web page instead of the file")]
     WebPage,
+    /// Zephium patch: a file a web page named is not on the public web.
+    #[error("the address is not on the public web")]
+    NotPublic,
     /// Checksum verification failed after completion. The file is kept at `path` (the part
     /// file; an existing file at the destination is left as it was).
     #[error("checksum mismatch: expected {expected}, got {actual}")]
@@ -179,6 +182,7 @@ impl EngineError {
             EngineError::WebPage => {
                 "The server sent a web page instead of the file. The link may have expired or may only work in the browser.".into()
             }
+            EngineError::NotPublic => "The address is not on the public web.".into(),
             EngineError::ChecksumMismatch { .. } => {
                 "The downloaded file does not match the expected checksum; it may be corrupted.".into()
             }

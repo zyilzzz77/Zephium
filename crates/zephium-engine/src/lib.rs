@@ -134,8 +134,9 @@ pub use host::downloads::{
     is_picked_download_directory, set_prism_handoff, PrismHandoff, PrismHandoffRequest,
 };
 pub use host::media_grabber::{
-    GrabbedCollection, GrabbedMedia, GrabbedTrack, GrabbedTracks, MediaGrabObserved,
-    MediaGrabObserver, MediaGrabPolicy, MediaIntent, MediaIntentKind, PageCookiesDone,
+    GrabBlocked, GrabbedCollection, GrabbedMedia, GrabbedTrack, GrabbedTracks, MediaGrabButtons,
+    MediaGrabObserved, MediaGrabObserver, MediaGrabPolicy, MediaIntent, MediaIntentKind,
+    PageCookiesDone,
 };
 
 /// Registers the media grabber's observer (detected videos and pill

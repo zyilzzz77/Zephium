@@ -8,6 +8,7 @@ pub mod fallback;
 pub mod lookup;
 pub mod manager;
 pub mod media;
+pub mod page;
 pub mod policy;
 pub mod proxy;
 pub mod settings;
@@ -30,9 +31,14 @@ pub use media::{
     PostMedia, PostSlide, ProbeFailure, ToolInstallPhase, ToolInstallProgress, ToolView, ToolsView,
     MAX_SLIDES, TIKTOK_PHOTO_DETAIL,
 };
+pub use page::{
+    image_ext, image_search, origin_referer, post_clip, post_photo, site_referer, PageSource,
+    PostClip,
+};
 pub use policy::{
     media_site, safe_file_name, tiktok_photo_post, validate_url, MediaSite, UrlRefusal,
 };
+pub use prism_engine::{filename::name_from_url, PageFile};
 pub use proxy::{PrismProxy, PrismProxyMode, ProxyResolver};
 pub use settings::{PrismSettings, VideoPreset};
 pub use store::{MemoryStore, PrismStorePort};

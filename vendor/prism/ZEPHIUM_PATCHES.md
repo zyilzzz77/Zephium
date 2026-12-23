@@ -77,6 +77,25 @@ Update checks (`crates/zephium-prism/src/updates.rs` tests):
   the configured proxy, unauthenticated, without installing anything;
   `latest_release_tag` accepts only an `owner/name` of a fixed alphabet.
 
+Files a web page names (`public::tests`, `filename::tests` and
+`a_page_file_must_be_what_it_says` in `tests/http.rs`):
+
+- `prism-engine/src/public.rs`: `PublicOnly` holds one download to public
+  `https` addresses: the first request, every redirect, a stored redirect
+  target, and what a host name resolves to. A proxy's own name is not held to
+  it, and with a proxy that resolves names itself only the address can be
+  checked. `198.18.0.0/15` passes, as VPN clients answer DNS with it.
+- `prism-engine/src/request.rs`: `DownloadRequest::public_only` turns that on
+  and `DownloadRequest::page_file` (`PageFile::Image` or `Video`) refuses an
+  answer of another type with `EngineError::WebPage`; both are off by default,
+  so a download the person starts still reaches a local server.
+- `prism-engine/src/http/{client,download,fetcher,mod}.rs`, `error.rs`,
+  `lib.rs`: the guard and the type check at the client and the first answer,
+  and `EngineError::NotPublic`. `small.rs` and `media/mod.rs` only name the
+  new client field.
+- `prism-engine/src/filename.rs`: `with_media_type` gives such a file the
+  extension of the type the server names.
+
 Enforced by the Zephium adapter (`crates/zephium-prism`), not patched here:
 
 - `VideoOptions::cookies_from_browser` is never set: it would read other

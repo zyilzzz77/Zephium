@@ -193,6 +193,59 @@ pub fn with_mime_extension(name: &str, mime: Option<&str>) -> Option<String> {
     Some(sanitize(&format!("{name}.{ext}")))
 }
 
+/// Zephium patch: `name` with the extension of the picture or video the server says it sent. A
+/// media extension that says otherwise is replaced (`a.jpg` + `image/webp` → `a.webp`); anything
+/// else after a dot is part of the name (`v1.2`), and one that already fits stays (`a.jpeg`).
+pub fn with_media_type(name: &str, mime: Option<&str>) -> String {
+    let ext = match mime.and_then(|m| m.split(';').next()).map(str::trim) {
+        Some(m) => match m.to_ascii_lowercase().as_str() {
+            "image/jpeg" | "image/jpg" | "image/pjpeg" => "jpg",
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "image/avif" => "avif",
+            "image/heic" | "image/heif" => "heic",
+            "image/bmp" => "bmp",
+            "video/mp4" => "mp4",
+            "video/webm" => "webm",
+            "video/quicktime" => "mov",
+            _ => return sanitize(name),
+        },
+        None => return sanitize(name),
+    };
+    let (stem, old) = match name.rsplit_once('.') {
+        Some((stem, old)) if !stem.is_empty() => (stem, old.to_ascii_lowercase()),
+        _ => (name, String::new()),
+    };
+    let same = old == ext
+        || matches!(
+            (ext, old.as_str()),
+            ("jpg", "jpeg" | "jfif") | ("heic", "heif")
+        );
+    let media = matches!(
+        old.as_str(),
+        "jpg"
+            | "jpeg"
+            | "jfif"
+            | "png"
+            | "webp"
+            | "gif"
+            | "avif"
+            | "heic"
+            | "heif"
+            | "bmp"
+            | "mp4"
+            | "webm"
+            | "mov"
+            | "m4v"
+    );
+    match (same, media) {
+        (true, _) => sanitize(name),
+        (false, true) => sanitize(&format!("{stem}.{ext}")),
+        (false, false) => sanitize(&format!("{name}.{ext}")),
+    }
+}
+
 /// A UTF-8 name that was read one byte per character on its way here (as Latin-1, which is how
 /// Firefox hands over response headers) becomes readable again: `à¸­` → `อ` (#91). Only a name
 /// made of such characters that forms valid UTF-8 changes; `café` or `naïve` stay as they are.
@@ -300,6 +353,22 @@ pub fn unique_path(dir: &Path, name: &str, suffix: &str, overwrite: bool) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_files_extension_follows_its_type() {
+        for (name, mime, want) in [
+            ("a.jpg", Some("image/webp"), "a.webp"),
+            ("a.jpeg", Some("image/jpeg"), "a.jpeg"),
+            ("a.JPG", Some("image/jpeg; charset=x"), "a.JPG"),
+            ("a", Some("image/avif"), "a.avif"),
+            ("build v1.2", Some("image/png"), "build v1.2.png"),
+            ("a.jpg", Some("image/gif"), "a.gif"),
+            ("a.jpg", Some("application/octet-stream"), "a.jpg"),
+            ("a.jpg", None, "a.jpg"),
+        ] {
+            assert_eq!(with_media_type(name, mime), want, "{name} {mime:?}");
+        }
+    }
 
     #[test]
     fn content_disposition_variants() {

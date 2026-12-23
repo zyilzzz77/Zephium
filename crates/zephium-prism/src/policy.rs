@@ -14,6 +14,8 @@ pub enum UrlRefusal {
     Credentials,
     #[error("the address is too long")]
     TooLong,
+    #[error("the address is not on the public web")]
+    NotPublic,
 }
 
 /// Longest URL accepted, in bytes.
@@ -55,6 +57,9 @@ pub enum MediaSite {
     Instagram,
     Facebook,
     Spotify,
+    Threads,
+    X,
+    Reddit,
     Video,
 }
 
@@ -66,6 +71,9 @@ impl MediaSite {
             Self::Instagram => "instagram",
             Self::Facebook => "facebook",
             Self::Spotify => "spotify",
+            Self::Threads => "threads",
+            Self::X => "x",
+            Self::Reddit => "reddit",
             Self::Video => "video",
         }
     }
@@ -77,6 +85,9 @@ impl MediaSite {
             "instagram" => Self::Instagram,
             "facebook" => Self::Facebook,
             "spotify" => Self::Spotify,
+            "threads" => Self::Threads,
+            "x" => Self::X,
+            "reddit" => Self::Reddit,
             "video" => Self::Video,
             _ => return None,
         })
@@ -101,6 +112,12 @@ pub fn media_site(url: &Url) -> MediaSite {
         MediaSite::Facebook
     } else if host_is(&host, "spotify.com") {
         MediaSite::Spotify
+    } else if host_is(&host, "threads.com") || host_is(&host, "threads.net") {
+        MediaSite::Threads
+    } else if host_is(&host, "x.com") || host_is(&host, "twitter.com") {
+        MediaSite::X
+    } else if host_is(&host, "reddit.com") || host == "redd.it" {
+        MediaSite::Reddit
     } else {
         MediaSite::Video
     }

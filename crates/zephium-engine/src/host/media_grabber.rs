@@ -36,12 +36,39 @@ pub struct GrabbedMedia {
     /// TikTok photo post), in order: `https` addresses, saved as files once
     /// the host has checked each one's CDN. At most [`MAX_POST_IMAGES`].
     pub images: Vec<String>,
+    /// A post's clips besides `url`: pages of the site, or files its page
+    /// plays. The host checks which each one is.
+    pub videos: Vec<String>,
+    /// How many items the page says the post has; 0 when it does not.
+    pub total: u32,
+    pub blocked: Option<GrabBlocked>,
+}
+
+/// Something under the button that no address reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrabBlocked {
+    /// A video the page feeds from memory (`blob:`), with no page yt-dlp
+    /// reads.
+    BlobVideo,
+    /// An image kept inside the page itself (`data:` or `blob:`).
+    InlineImage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaIntentKind {
     Quick,
     Picker,
+    /// One image on a page of any site: `media.images` names it, and
+    /// `media.url` its page's site.
+    Image,
+}
+
+/// Which in-page buttons a Space shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MediaGrabButtons {
+    pub videos: bool,
+    pub search_images: bool,
+    pub web_images: bool,
 }
 
 /// A song as the page's text names it. Untrusted text, only bounded here:
@@ -80,6 +107,9 @@ pub struct MediaIntent {
     pub media: GrabbedMedia,
     /// Set for every press on Spotify and for no other site's.
     pub tracks: Option<GrabbedTracks>,
+    /// The address the tab itself shows, from the browser and never from the
+    /// page's script.
+    pub page: Option<String>,
 }
 
 /// What one poll of a tab found.
@@ -92,8 +122,8 @@ pub struct MediaGrabObserved {
 }
 
 pub type MediaGrabObserver = Arc<dyn Fn(MediaGrabObserved) + Send + Sync>;
-/// Whether a Space shows the in-page pill.
-pub type MediaGrabPolicy = Arc<dyn Fn(ProfileId) -> bool + Send + Sync>;
+/// Which buttons a Space shows.
+pub type MediaGrabPolicy = Arc<dyn Fn(ProfileId) -> MediaGrabButtons + Send + Sync>;
 
 struct Hooks {
     observer: MediaGrabObserver,
@@ -110,12 +140,13 @@ pub(crate) fn set_hooks(observer: MediaGrabObserver, policy: MediaGrabPolicy) {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn shows_pill(profile: ProfileId) -> bool {
+fn buttons_for(profile: ProfileId) -> MediaGrabButtons {
     hooks()
         .read()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .is_some_and(|h| (h.policy)(profile))
+        .map(|h| (h.policy)(profile))
+        .unwrap_or_default()
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -241,7 +272,10 @@ fn tracks_of(raw: &Value) -> Option<GrabbedTracks> {
 fn media_of(raw: &Value) -> Option<GrabbedMedia> {
     let url = web_url(field(raw, "url"))?;
     let site = match raw.get("site").and_then(Value::as_str) {
-        Some(s @ ("youtube" | "tiktok" | "instagram" | "facebook" | "spotify")) => s.to_string(),
+        Some(
+            s @ ("youtube" | "tiktok" | "instagram" | "facebook" | "spotify" | "threads" | "x"
+            | "reddit"),
+        ) => s.to_string(),
         _ => "video".to_string(),
     };
     let title = text_of(raw, "title");
@@ -250,15 +284,25 @@ fn media_of(raw: &Value) -> Option<GrabbedMedia> {
         site,
         title,
         thumbnail: web_url(field(raw, "thumbnail")),
-        images: images_of(raw),
+        images: addresses_of(raw, "images"),
+        videos: addresses_of(raw, "videos"),
+        total: raw
+            .get("total")
+            .and_then(Value::as_u64)
+            .map_or(0, |t| t.min(1_000) as u32),
+        blocked: match raw.get("blocked").and_then(Value::as_str) {
+            Some("blob_video") => Some(GrabBlocked::BlobVideo),
+            Some("inline_image") => Some(GrabBlocked::InlineImage),
+            _ => None,
+        },
     })
 }
 
-/// A post's image addresses: `https` only, deduplicated, bounded.
-fn images_of(raw: &Value) -> Vec<String> {
+/// A post's file addresses under `key`: `https` only, deduplicated, bounded.
+fn addresses_of(raw: &Value, key: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for item in raw
-        .get("images")
+        .get(key)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default()
@@ -307,6 +351,7 @@ pub(crate) fn parse_drain(raw: &str) -> (Vec<GrabbedMedia>, Vec<MediaIntent>) {
             let kind = match i.get("kind").and_then(Value::as_str) {
                 Some("quick") => MediaIntentKind::Quick,
                 Some("picker") => MediaIntentKind::Picker,
+                Some("image") => MediaIntentKind::Image,
                 _ => return None,
             };
             let raw = i.get("media")?;
@@ -317,10 +362,16 @@ pub(crate) fn parse_drain(raw: &str) -> (Vec<GrabbedMedia>, Vec<MediaIntent>) {
             if tracks.is_none() && (names_tracks(&media) || media.site == "spotify") {
                 return None;
             }
+            // An image press names exactly one image, or says why it cannot.
+            let one = media.images.len() == 1 || media.blocked == Some(GrabBlocked::InlineImage);
+            if kind == MediaIntentKind::Image && !one {
+                return None;
+            }
             Some(MediaIntent {
                 kind,
                 media,
                 tracks,
+                page: None,
             })
         })
         .collect();
@@ -415,7 +466,7 @@ impl super::EngineHost {
             return;
         }
         let profile = partition.profile();
-        let show = shows_pill(profile);
+        let show = buttons_for(profile);
         let Some(view) = self.views.get_mut(&id) else {
             return;
         };
@@ -428,7 +479,10 @@ impl super::EngineHost {
             return;
         };
         view.media_grab.in_flight = true;
-        let script = format!("globalThis[{nonce:?}]?.drain({show}) ?? \"{{}}\"");
+        let script = format!(
+            "globalThis[{nonce:?}]?.drain({}, {}, {}) ?? \"{{}}\"",
+            show.videos, show.search_images, show.web_images
+        );
         let started = view
             .view
             .evaluate_script_with_callback(&script, move |raw| {
@@ -465,6 +519,9 @@ impl super::EngineHost {
                         .as_deref()
                         .is_some_and(|page| intent_admitted(page, &intent.media))
             });
+            for intent in &mut intents {
+                intent.page = page.clone();
+            }
         }
         let changed = self.views.get_mut(&id).is_some_and(|view| {
             view.media_grab.in_flight = false;
@@ -711,6 +768,46 @@ mod tests {
     }
 
     #[test]
+    fn an_image_press_names_one_image_and_a_post_its_clips_and_count() {
+        let press = |kind: &str, extra: Value| {
+            let mut media = serde_json::json!({"url": "https://x.com/a/status/1", "site": "x"});
+            if let (Some(to), Some(from)) = (media.as_object_mut(), extra.as_object()) {
+                to.extend(from.clone());
+            }
+            let raw = serde_json::json!({
+                "media": [], "intents": [{"kind": kind, "media": media}]
+            });
+            parse_drain(&raw.to_string()).1
+        };
+        let image = "https://cdn.example/a.jpg";
+        let found = press("image", serde_json::json!({"images": [image]}));
+        assert_eq!(found[0].kind, MediaIntentKind::Image);
+        assert_eq!(found[0].page, None, "only the browser names the page");
+        for images in [
+            serde_json::json!([]),
+            serde_json::json!(["data:image/png;base64,AA"]),
+            serde_json::json!(["http://cdn.example/a.jpg"]),
+            serde_json::json!([image, "https://cdn.example/b.jpg"]),
+        ] {
+            assert!(press("image", serde_json::json!({ "images": images })).is_empty());
+        }
+        let inline = press("image", serde_json::json!({"blocked": "inline_image"}));
+        assert_eq!(inline[0].media.blocked, Some(GrabBlocked::InlineImage));
+
+        let post = press(
+            "quick",
+            serde_json::json!({
+                "images": [image], "total": 99_999, "blocked": "other",
+                "videos": ["https://x.com/a/status/1/video/2", "blob:https://x.com/1", 4]
+            }),
+        );
+        let media = &post[0].media;
+        assert_eq!(media.site, "x");
+        assert_eq!(media.videos, ["https://x.com/a/status/1/video/2"]);
+        assert_eq!((media.total, media.blocked), (1_000, None));
+    }
+
+    #[test]
     fn a_press_counts_only_for_the_site_the_tab_shows() {
         let media = |url: &str| GrabbedMedia {
             url: url.into(),
@@ -718,6 +815,9 @@ mod tests {
             title: None,
             thumbnail: None,
             images: Vec::new(),
+            videos: Vec::new(),
+            total: 0,
+            blocked: None,
         };
         let page = "https://www.tiktok.com/foryou";
         assert!(intent_admitted(

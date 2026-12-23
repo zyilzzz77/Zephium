@@ -36,6 +36,8 @@ pub(crate) struct ClientSpec {
     pub tls: rustls::ClientConfig,
     /// Idle connections kept per host (1 for a segment worker's dedicated client).
     pub pool_max_idle: usize,
+    /// Zephium patch: hold the client to the public web ([`crate::public`]).
+    pub public_only: Option<Arc<crate::public::PublicOnly>>,
 }
 
 fn proxy_url(
@@ -89,6 +91,11 @@ pub(crate) fn build_client(spec: &ClientSpec) -> Result<reqwest::Client, EngineE
         .redirect(Policy::limited(MAX_REDIRECTS))
         .referer(false)
         .user_agent(spec.user_agent.clone());
+    if let Some(guard) = &spec.public_only {
+        b = b
+            .redirect(guard.redirects(MAX_REDIRECTS))
+            .dns_resolver(Arc::new(crate::public::PublicResolver(guard.clone())));
+    }
     b = match spec.http {
         HttpPreference::Http1Only => b.http1_only(),
         HttpPreference::Auto => b,
@@ -189,6 +196,7 @@ mod tests {
                     user_agent: "t".into(),
                     tls: tls.clone(),
                     pool_max_idle: 1,
+                    public_only: None,
                 };
                 build_client(&spec).unwrap();
             }

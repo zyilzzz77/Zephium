@@ -207,6 +207,26 @@
           onchange={(value) => void save({ floating_button: value })}
         />
       </SettingsRow>
+      <SettingsRow
+        settingId="downloads.prism.images-search"
+        title={m.prism_setting_image_search()}
+        description={m.prism_setting_image_search_help()}
+      >
+        <Switch
+          label={m.prism_setting_image_search()}
+          labelHidden
+          checked={s.image_button_search}
+          onchange={(value) => void save({ image_button_search: value })}
+        />
+      </SettingsRow>
+      <SettingsRow settingId="downloads.prism.images-web" title={m.prism_setting_image_web()}>
+        <Switch
+          label={m.prism_setting_image_web()}
+          labelHidden
+          checked={s.image_button_web}
+          onchange={(value) => void save({ image_button_web: value })}
+        />
+      </SettingsRow>
       <SettingsRow settingId="downloads.prism.auto" title={m.prism_setting_auto()}>
         <Switch
           label={m.prism_setting_auto()}

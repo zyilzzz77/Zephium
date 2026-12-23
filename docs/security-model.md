@@ -588,6 +588,15 @@ when an address leads to another site. Any refusal, including a 403 or a web pag
 place of the file, removes what was fetched and hands the download to yt-dlp. A
 paused one stores the page's address, never the signed address of the stream.
 
+**Files a page names.** The in-page button's addresses come from page-world script.
+Rust admits only public `https` ones without credentials; the engine applies the same
+rule to every redirect and to what the name resolves to, except behind a proxy that
+resolves names itself. A post's files must also be on its site's own CDN. The answer
+must be an image or a video, which also sets the file's extension. No cookies are
+sent; the Referer is the site's, or for a single image the tab's origin alone, taken
+from the browser. A download the person starts or a page's ordinary download is not
+held to this, so a local server still works.
+
 **Human downloads on Windows.** The adapter retains the original WebView2
 DownloadStarting event/deferral and operation. Default cancellation and hidden
 native download UI precede host admission. Cookies, POST bodies and blob/data

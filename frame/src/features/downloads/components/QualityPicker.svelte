@@ -21,6 +21,7 @@
     formatDuration,
     isAudioPreset,
     presetLabel,
+    shortFolder,
   } from "../lib/prism-format";
   import Thumbnail from "./Thumbnail.svelte";
   import ToolsBanner from "./ToolsBanner.svelte";
@@ -46,11 +47,12 @@
   let left = $state<ReadonlySet<number>>(new Set());
   let chosen = $derived(lookup?.tracks.filter((_, at) => !left.has(at)) ?? []);
   /** Several songs of a list go to a folder of its own, one song does not. */
+  let own = $derived(chosen.length > 1 ? (lookup?.folder ?? null) : null);
   let folder = $derived.by(() => {
     const base = prism.folder() ?? "";
-    const own = chosen.length > 1 ? lookup?.folder : null;
     return base && own ? `${base}${base.includes("\\") ? "\\" : "/"}${own}` : base;
   });
+  let shownFolder = $derived(shortFolder(folder, own ? 2 : 1));
   let toolsReady = $derived(prism.tools()?.ready === true);
 
   let probe = $state<MediaProbeView | null>(null);
@@ -280,110 +282,113 @@
       />
     </header>
 
-    {#if !toolsReady}
-      <ToolsBanner />
-    {/if}
+    <div class="body">
+      {#if !toolsReady}
+        <ToolsBanner />
+      {/if}
 
-    {#if lookup && many}
-      <TrackChecklist
-        tracks={lookup.tracks}
-        total={lookup.total}
-        {left}
-        onchange={(next) => (left = next)}
-      />
-    {/if}
+      {#if lookup && many}
+        <TrackChecklist
+          tracks={lookup.tracks}
+          total={lookup.total}
+          {left}
+          onchange={(next) => (left = next)}
+        />
+      {/if}
 
-    <SegmentedControl
-      label={m.prism_picker_quality()}
-      size="compact"
-      full
-      value={mode}
-      options={[
-        {
-          value: "video",
-          label: m.prism_picker_video(),
-          icon: Video01Icon,
-          disabled: lookup !== null,
-        },
-        { value: "audio", label: m.prism_picker_audio(), icon: MusicNote01Icon },
-      ]}
-      onchange={switchMode}
-    />
+      {#if !lookup}
+        <SegmentedControl
+          label={m.prism_picker_quality()}
+          size="compact"
+          full
+          value={mode}
+          options={[
+            { value: "video", label: m.prism_picker_video(), icon: Video01Icon },
+            { value: "audio", label: m.prism_picker_audio(), icon: MusicNote01Icon },
+          ]}
+          onchange={switchMode}
+        />
+      {/if}
 
-    <div
-      class="choices"
-      role="radiogroup"
-      aria-label={m.prism_picker_quality()}
-      aria-busy={probing}
-    >
-      {#each presets as option (option)}
-        {@const size = sizeOf(option)}
-        <label class="choice" data-dim={unavailable(option)}>
-          <input type="radio" name="prism-quality" value={option} bind:group={preset} />
-          <span class="choice-label">{presetLabel(option)}</span>
-          {#if size}<span class="choice-size">{size}</span>{/if}
-        </label>
-      {/each}
+      <div
+        class="choices"
+        role="radiogroup"
+        aria-label={m.prism_picker_quality()}
+        aria-busy={probing}
+      >
+        {#each presets as option (option)}
+          {@const size = sizeOf(option)}
+          <label class="choice" data-dim={unavailable(option)}>
+            <input type="radio" name="prism-quality" value={option} bind:group={preset} />
+            <span class="choice-label">{presetLabel(option)}</span>
+            {#if size}<span class="choice-size">{size}</span>{/if}
+          </label>
+        {/each}
+      </div>
+
+      {#if probing}<p class="status" role="status">{m.prism_picker_probing()}</p>{/if}
+      {#if failure}
+        <div class="failure" role="alert">
+          <p class="status refused">{failure}</p>
+          {#if detail}<p class="detail" title={detail}>{detail}</p>{/if}
+          <div class="failure-actions">
+            {#if refusal === "failed"}<Button size="compact" onclick={retry}
+                >{m.prism_probe_retry()}</Button
+              >{/if}
+            {#if fallbackAvailable}<Button
+                size="compact"
+                variant="primary"
+                pending={fallbackBusy}
+                onclick={() => void viaFallback()}>{m.prism_fallback_try()}</Button
+              >{/if}
+          </div>
+          {#if fallbackRefusal}<p class="status refused">
+              {fallbackRefusals[fallbackRefusal]()}
+            </p>{/if}
+        </div>
+      {/if}
+
+      {#if lookup}
+        <p class="status">{m.prism_lookup_note()}</p>
+      {:else}<div class="options">
+          {#if mode === "video"}<Checkbox
+              label={m.prism_picker_subtitles()}
+              checked={subtitles}
+              disabled={probe !== null && !probe.has_subtitles}
+              onchange={(value) => (subtitles = value)}
+            />{/if}
+          <Checkbox
+            label={target.media.site === "youtube"
+              ? m.prism_picker_youtube_cookies()
+              : m.prism_picker_cookies()}
+            checked={useCookies}
+            onchange={(value) => (useCookies = value)}
+          />
+          <Checkbox
+            label={m.prism_picker_default()}
+            checked={makeDefault}
+            onchange={(value) => (makeDefault = value)}
+          />
+        </div>{/if}
     </div>
 
-    {#if probing}<p class="status" role="status">{m.prism_picker_probing()}</p>{/if}
-    {#if failure}
-      <div class="failure" role="alert">
-        <p class="status refused">{failure}</p>
-        {#if detail}<p class="detail" title={detail}>{detail}</p>{/if}
-        <div class="failure-actions">
-          {#if refusal === "failed"}<Button size="compact" onclick={retry}
-              >{m.prism_probe_retry()}</Button
-            >{/if}
-          {#if fallbackAvailable}<Button
-              size="compact"
-              variant="primary"
-              pending={fallbackBusy}
-              onclick={() => void viaFallback()}>{m.prism_fallback_try()}</Button
-            >{/if}
-        </div>
-        {#if fallbackRefusal}<p class="status refused">
-            {fallbackRefusals[fallbackRefusal]()}
-          </p>{/if}
-      </div>
-    {/if}
-
-    {#if lookup}
-      <p class="status">{m.prism_lookup_note()}</p>
-    {:else}<div class="options">
-        {#if mode === "video"}<Checkbox
-            label={m.prism_picker_subtitles()}
-            checked={subtitles}
-            disabled={probe !== null && !probe.has_subtitles}
-            onchange={(value) => (subtitles = value)}
-          />{/if}
-        <Checkbox
-          label={target.media.site === "youtube"
-            ? m.prism_picker_youtube_cookies()
-            : m.prism_picker_cookies()}
-          checked={useCookies}
-          onchange={(value) => (useCookies = value)}
-        />
-        <Checkbox
-          label={m.prism_picker_default()}
-          checked={makeDefault}
-          onchange={(value) => (makeDefault = value)}
-        />
-      </div>{/if}
-
     <footer class="foot">
-      <span class="folder" title={folder}>{folder ? m.prism_picker_folder({ folder }) : ""}</span>
-      <Button
-        variant="primary"
-        pending={busy}
-        disabled={refusal === "drm" ||
-          refusal === "unsupported" ||
-          refusal === "invalid_url" ||
-          (lookup !== null && !chosen.length)}
-        onclick={() => void download()}
-        >{many
-          ? m.prism_lookup_download({ count: String(chosen.length) })
-          : m.prism_picker_download()}</Button
+      <span class="folder" title={folder}
+        >{folder ? m.prism_picker_folder({ folder: shownFolder }) : ""}</span
+      >
+      <span class="go"
+        ><Button
+          variant="primary"
+          pending={busy}
+          disabled={refusal === "drm" ||
+            refusal === "unsupported" ||
+            refusal === "invalid_url" ||
+            (lookup !== null && !chosen.length)}
+          onclick={() => void download()}
+          >{many
+            ? m.prism_lookup_download({ count: String(chosen.length) })
+            : m.prism_picker_download()}</Button
+        ></span
       >
     </footer>
   </div>
@@ -396,11 +401,17 @@
     right: 16px;
     z-index: 41;
     display: grid;
+
+    /* The header and the Download button stay; only the middle scrolls. A
+       column may never grow past the card, whatever a path or a title needs. */
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
+    box-sizing: border-box;
     width: min(360px, calc(100vw - 24px));
     max-height: calc(100vh - 68px);
     padding: 12px;
-    overflow: auto;
+    overflow: hidden;
     border-radius: var(--radius-card);
     background: var(--color-surface);
     color: var(--color-text);
@@ -422,6 +433,15 @@
     align-items: center;
     gap: 10px;
     min-width: 0;
+  }
+
+  .body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    gap: 10px;
+    min-height: 0;
+    overflow: hidden auto;
   }
 
   .thumb {
@@ -478,8 +498,6 @@
   .choices {
     display: grid;
     gap: 1px;
-    max-height: 180px;
-    overflow: auto;
   }
 
   .choice {
@@ -575,10 +593,20 @@
   }
 
   .folder {
+    display: -webkit-box;
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     color: var(--color-muted);
     font-size: var(--text-caption);
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .go {
+    flex: none;
   }
 </style>

@@ -10,6 +10,7 @@ import {
   matchesFilter,
   matchesSearch,
   segmentSlices,
+  shortFolder,
 } from "../lib/prism-format";
 
 const job = (patch: Partial<PrismJobView> = {}): PrismJobView => ({
@@ -150,5 +151,20 @@ describe("groups", () => {
   test("leave out a group with nothing in it", () => {
     expect(groupJobs([], now)).toEqual([]);
     expect(groupJobs([job()], now).map((group) => group.key)).toEqual(["active"]);
+  });
+});
+
+describe("the folder a picker names", () => {
+  test("keeps its last parts, on either system", () => {
+    expect(shortFolder("C:\\Users\\me\\Downloads\\Road trip", 2)).toBe("Downloads\\Road trip");
+    expect(shortFolder("/Users/me/Downloads", 1)).toBe("Downloads");
+    expect(shortFolder("D:\\", 1)).toBe("D:\\");
+    expect(shortFolder("", 1)).toBe("");
+  });
+
+  test("loses its middle by whole characters", () => {
+    const family = "👨‍👩‍👧‍👦";
+    const short = shortFolder(`C:\\Downloads\\${family.repeat(60)}`, 1, 11);
+    expect(short).toBe(`${family.repeat(5)}…${family.repeat(5)}`);
   });
 });

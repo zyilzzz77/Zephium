@@ -65,6 +65,7 @@ pub(crate) fn build_ctx(
             .unwrap_or_else(|| cfg.user_agent.clone()),
         tls: engine.tls()?,
         pool_max_idle: 1,
+        public_only: req.public_only.then(Arc::default),
     };
     Ok(Arc::new(HttpCtx {
         spec,
@@ -76,6 +77,7 @@ pub(crate) fn build_ctx(
         validators: Default::default(),
         probed: Default::default(),
         expect_file: req.expect_file,
+        page_file: req.page_file,
         source_generation: Arc::new(AtomicU64::new(0)),
         window: req.window.filter(|(a, b)| b > a),
         ignored_ranges: Default::default(),
@@ -468,8 +470,20 @@ async fn setup(
                 content_md5: probe.content_md5.clone(),
             });
             job.emit(DownloadEvent::Probed(probe.info.clone()));
+            // Zephium patch: what the server sent names the kind of file, not the page.
+            let mut destination = req.destination.clone();
+            if req.page_file.is_some() {
+                let name = destination
+                    .file_name
+                    .take()
+                    .unwrap_or_else(|| probe.info.file_name.clone());
+                destination.file_name = Some(crate::filename::with_media_type(
+                    &name,
+                    probe.info.mime.as_deref(),
+                ));
+            }
             let prepared = transfer::prepare_destination(
-                &req.destination,
+                &destination,
                 &probe.info.file_name,
                 &cfg.temp_suffix,
                 total.filter(|_| ranged),

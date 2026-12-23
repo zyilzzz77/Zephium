@@ -138,6 +138,7 @@ const STATUS: Record<PrismStatus, () => string> = {
 const ERRORS: Record<PrismErrorCode, () => string> = {
   network: m.prism_error_network,
   server: m.prism_error_server,
+  forbidden: m.prism_error_forbidden,
   authentication: m.prism_error_authentication,
   link_expired: m.prism_error_link_expired,
   not_a_file: m.prism_error_not_a_file,
@@ -215,4 +216,18 @@ export function segmentSlices(
         status: s.status,
       };
     });
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** The last `keep` folders of a path, so its own name is what stays in view.
+ *  A longer one loses its middle, by whole characters: an emoji never splits. */
+export function shortFolder(path: string, keep: number, max = 40): string {
+  const separator = path.includes("\\") ? "\\" : "/";
+  const parts = path.split(separator).filter(Boolean);
+  const shown = parts.length > keep ? parts.slice(-keep).join(separator) : path;
+  const letters = [...graphemes.segment(shown)].map((part) => part.segment);
+  if (letters.length <= max) return shown;
+  const head = Math.ceil((max - 1) / 2);
+  return `${letters.slice(0, head).join("")}…${letters.slice(head + 1 - max).join("")}`;
 }
