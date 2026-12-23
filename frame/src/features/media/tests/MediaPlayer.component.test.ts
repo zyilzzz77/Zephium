@@ -84,8 +84,17 @@ test("the rest opens under the pointer: progress, times, picture in picture and 
   await expect.element(screen.getByText("-2:15")).toBeInTheDocument();
   await screen.getByRole("button", { name: "Picture in picture" }).click();
   expect(native.player).toHaveBeenLastCalledWith("tab-1", { kind: "picture_in_picture" });
-  await screen.getByRole("button", { name: "Close player" }).click();
+  await screen.getByRole("button", { name: "Hide player", exact: true }).click();
   expect(native.player).toHaveBeenLastCalledWith("tab-1", { kind: "close" });
+});
+
+test("hiding the player says that it does not pause, and does not", async () => {
+  const screen = await render(MediaPlayer);
+  emitNativeEvent("mediaPlayerChanged", view({ playing: true }));
+  await screen.getByRole("region", { name: "Now playing" }).hover();
+  await screen.getByRole("button", { name: "Hide player and keep playing" }).click();
+  expect(native.player).toHaveBeenLastCalledWith("tab-1", { kind: "close" });
+  expect(native.player).not.toHaveBeenCalledWith("tab-1", { kind: "pause" });
 });
 
 test("seeking asks native and holds its place until the page answers", async () => {

@@ -292,16 +292,47 @@ fn respond(
         .unwrap_or_else(|_| tauri::http::Response::new(Cow::Borrowed(b"" as &[u8])))
 }
 
+/// Whether the interface itself asks: it only ever loads, and where the engine
+/// names the document a request comes from, that is the interface's own.
+fn asked_by_interface(method: &tauri::http::Method, headers: &tauri::http::HeaderMap) -> bool {
+    method == tauri::http::Method::GET
+        && ["origin", "referer"].into_iter().all(|name| {
+            headers.get_all(name).iter().all(|from| {
+                from.to_str()
+                    .ok()
+                    .and_then(|from| tauri::Url::parse(from).ok())
+                    .is_some_and(|from| super::ui_navigation_allowed(&from))
+            })
+        })
+}
+
+/// The path of a request without its leading slash, when it is made of the
+/// names the interface makes. Nothing encoded, climbing, or of another volume,
+/// server or file stream gets as far as being looked for.
+fn plain_path(path: &str) -> Option<&str> {
+    let path = path.strip_prefix('/')?;
+    let named = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    };
+    (path.len() <= 4096 && path.split('/').all(named)).then_some(path)
+}
+
 /// `zephium-media://localhost/<profile>/<digest>[?w=<px>]` from privileged main
 /// chrome only. Serves admitted image blobs, scaled down to `w` when the
 /// picture is wider and one is asked for; every other request is 404. Work
-/// happens off the main thread.
+/// happens off the main thread. The scheme is registered for Zephium's own
+/// windows alone: a page's view has no such address to load.
 pub(crate) fn serve(
     ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
-    if ctx.webview_label() != super::MAIN_LABEL {
+    if ctx.webview_label() != super::MAIN_LABEL
+        || !asked_by_interface(request.method(), request.headers())
+    {
         return responder.respond(respond(403, Vec::new(), "text/plain"));
     }
     let app = ctx.app_handle().clone();
@@ -316,7 +347,9 @@ fn resolve(
     path: &str,
     query: Option<&str>,
 ) -> tauri::http::Response<Cow<'static, [u8]>> {
-    let path = path.trim_start_matches('/');
+    let Some(path) = plain_path(path) else {
+        return respond(404, Vec::new(), "text/plain");
+    };
     if let Some(rest) = path.strip_prefix("record/") {
         return serve_record_media(app, rest);
     }
@@ -325,6 +358,18 @@ fn resolve(
     }
     if let Some(rest) = path.strip_prefix("account-avatar/") {
         return super::account::avatar::serve(rest);
+    }
+    if let Some(file) = path.strip_prefix("clipboard/") {
+        let Some(bytes) = super::clipboard::serve(file) else {
+            return respond(404, Vec::new(), "text/plain");
+        };
+        // Deleting an entry must not leave its picture in the cache.
+        let mut reply = respond(200, bytes, "image/png");
+        reply.headers_mut().insert(
+            "Cache-Control",
+            tauri::http::HeaderValue::from_static("private, no-store"),
+        );
+        return reply;
     }
     let width = thumb::width(query);
     if let Some(rest) = path.strip_prefix("frame/") {
@@ -500,6 +545,8 @@ mod thumb {
     const WIDTHS: [u32; 8] = [160, 240, 360, 540, 800, 1200, 1600, 2560];
     /// What the copies may hold on disk before the oldest go.
     const CACHE_BYTES: u64 = 96 * 1024 * 1024;
+    /// More than any one copy at the widest step.
+    const COPY_BYTES: usize = 32 * 1024 * 1024;
 
     pub(super) fn width(query: Option<&str>) -> Option<u32> {
         let asked: u32 = query?
@@ -508,13 +555,14 @@ mod thumb {
         WIDTHS.iter().copied().find(|step| *step >= asked)
     }
 
-    fn path(app: &AppHandle, profile: &str, digest: &str, width: u32) -> Option<PathBuf> {
+    /// The folder of every copy, and what the one asked for is called.
+    fn place(app: &AppHandle, digest: &str, width: u32) -> Option<(PathBuf, String)> {
         let plain = digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
         if !plain {
             return None;
         }
-        let dir = app.path().app_cache_dir().ok()?.join("media-thumbs");
-        Some(dir.join(profile).join(format!("{digest}-{width}")))
+        let root = app.path().app_cache_dir().ok()?.join("media-thumbs");
+        Some((root, format!("{digest}-{width}")))
     }
 
     pub(super) fn cached(
@@ -527,13 +575,14 @@ mod thumb {
         if retired.contains(profile) {
             return None;
         }
-        let base = path(app, profile, digest, width)?;
-        for (extension, mime) in [("jpg", "image/jpeg"), ("png", "image/png")] {
-            if let Ok(bytes) = std::fs::read(base.with_extension(extension)) {
-                return Some((bytes, mime));
-            }
-        }
-        None
+        let (root, name) = place(app, digest, width)?;
+        [("jpg", "image/jpeg"), ("png", "image/png")]
+            .into_iter()
+            .find_map(|(extension, mime)| {
+                let name = format!("{name}.{extension}");
+                let bytes = zephium_store::read_contained(&root, &[profile, &name], COPY_BYTES)?;
+                Some((bytes, mime))
+            })
     }
 
     pub(super) fn keep(
@@ -550,10 +599,11 @@ mod thumb {
         }
         use std::sync::atomic::{AtomicU32, Ordering};
         static WRITES: AtomicU32 = AtomicU32::new(0);
-        let Some(base) = path(app, profile, digest, width) else {
+        let Some((root, name)) = place(app, digest, width) else {
             return;
         };
-        let file = base.with_extension(if mime == "image/png" { "png" } else { "jpg" });
+        let extension = if mime == "image/png" { "png" } else { "jpg" };
+        let file = root.join(profile).join(format!("{name}.{extension}"));
         let Some(dir) = file.parent() else { return };
         if std::fs::create_dir_all(dir).is_err() {
             return;
@@ -731,6 +781,94 @@ mod tests {
             Err(ResourceError::Capacity)
         ));
         assert!(read_import_bytes(std::io::empty(), 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_the_interface_may_ask_for_its_pictures() {
+        use tauri::http::{HeaderMap, HeaderName, HeaderValue, Method};
+        let asked = |method: Method, from: &[(&'static str, &str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in from {
+                let value = HeaderValue::from_str(value).unwrap();
+                headers.append(HeaderName::from_static(name), value);
+            }
+            asked_by_interface(&method, &headers)
+        };
+        #[cfg(target_os = "windows")]
+        let own = "http://tauri.localhost/";
+        #[cfg(not(target_os = "windows"))]
+        let own = "tauri://localhost/";
+        // An image names no origin, and a page may be told to name nothing.
+        assert!(asked(Method::GET, &[]));
+        assert!(asked(Method::GET, &[("referer", own)]));
+        assert!(asked(Method::GET, &[("origin", own), ("referer", own)]));
+        for method in [Method::POST, Method::HEAD, Method::PUT, Method::OPTIONS] {
+            assert!(!asked(method, &[("referer", own)]));
+        }
+        for from in [
+            "https://evil.example",
+            "http://tauri.localhost.evil.example/",
+            "http://evil.localhost/",
+            "http://tauri.localhost:8080/",
+            "https://tauri.localhost@evil.example/",
+            "http://zephium-media.localhost/",
+            "null",
+            "",
+        ] {
+            assert!(!asked(Method::GET, &[("origin", from)]), "{from:?}");
+            assert!(!asked(Method::GET, &[("referer", from)]), "{from:?}");
+            // One honest header does not speak for another.
+            assert!(!asked(Method::GET, &[("referer", own), ("origin", from)]));
+            assert!(!asked(Method::GET, &[("origin", own), ("origin", from)]));
+        }
+    }
+
+    #[test]
+    fn a_request_path_is_only_names_the_interface_makes() {
+        let digest = "a".repeat(64);
+        for path in [
+            format!("/01J8ZQ5V2N0000000000000000/{digest}"),
+            format!("/clipboard/{digest}.thumb.png"),
+            "/account-avatar/staged/a1-B2_c3".into(),
+        ] {
+            assert_eq!(plain_path(&path), Some(&path[1..]), "{path}");
+        }
+        for path in [
+            "",
+            "/",
+            "clipboard/a.png",
+            "//server/share/a.png",
+            "/clipboard/",
+            "/clipboard//a.png",
+            "/clipboard/../state.sqlite",
+            "/clipboard/./a.png",
+            "/clipboard/..%2f..%2fstate.sqlite",
+            "/clipboard/%2e%2e/state.sqlite",
+            "/clipboard/..\\state.sqlite",
+            "/clipboard/C:/Windows/win.ini",
+            "/C:/Windows/win.ini",
+            "/clipboard/a.png:hidden",
+            "/clipboard/a.png::$DATA",
+            "/clipboard/a png",
+            "/clipboard/a\0.png",
+            "/clipboard/картинка.png",
+        ] {
+            assert_eq!(plain_path(path), None, "{path:?}");
+        }
+        assert_eq!(plain_path(&format!("/{}", "a".repeat(5000))), None);
+    }
+
+    #[test]
+    fn a_pages_view_has_no_scheme_of_ours_to_load() {
+        // Tauri registers it for windows it builds; the engine builds a page's
+        // view itself and gives it no custom protocol at all.
+        for source in [
+            include_str!("../../crates/zephium-engine/src/host/construction.rs"),
+            include_str!("../../crates/zephium-engine/src/platform/windows/agent_context.rs"),
+        ] {
+            assert!(!source.contains("custom_protocol"));
+            assert!(!source.contains(SCHEME));
+        }
     }
 
     #[test]

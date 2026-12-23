@@ -17,6 +17,7 @@
   import { ArrowRight01Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import EmptyState from "$shared/ui/EmptyState";
   import Button from "$shared/ui/Button";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   const loaders = {
     appearance: () => import("./sections/AppearancePage.svelte"),
     general: () => import("./sections/GeneralPage.svelte"),
@@ -28,6 +29,7 @@
     network: () => import("./sections/NetworkPage.svelte"),
     autofill: () => import("./sections/AutofillPage.svelte"),
     downloads: () => import("./sections/DownloadsPage.svelte"),
+    clipboard: () => import("./sections/ClipboardPage.svelte"),
     shortcuts: () => import("./sections/KeyboardPage.svelte"),
     features: () => import("./sections/FeaturesPage.svelte"),
     focus: () => import("./sections/FocusPage.svelte"),
@@ -109,7 +111,7 @@
 </script>
 
 <section class="settings-shell" aria-label={m.settings_title()}>
-  <div class="settings-content scrolls" bind:this={content}>
+  <div class="settings-content scrolls" bind:this={content} use:smoothScroll>
     <div class="settings-page">
       {#key state.query() ? "search" : current.id}<div class="settings-view">
           <header class="settings-page-heading">

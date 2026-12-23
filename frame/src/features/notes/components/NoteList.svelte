@@ -10,6 +10,7 @@
   import FolderOpenIcon from "@hugeicons/core-free-icons/FolderOpenIcon";
   import PinOffIcon from "@hugeicons/core-free-icons/PinOffIcon";
   import * as m from "$shared/i18n/messages";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   import { glide, measure } from "../lib/glide";
   import { sections } from "../lib/sections";
   import { rowDate, sectionLabel, untilTomorrow } from "../lib/format";
@@ -220,6 +221,7 @@
 </script>
 
 <div
+  use:smoothScroll
   class="note-list-scroller"
   data-density={density}
   bind:this={scroller}

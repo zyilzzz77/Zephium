@@ -283,6 +283,8 @@ pub struct Shell {
     media: zephium_core::media::MediaPlayers,
     divider: Option<GrabbedDivider>,
     private: Option<private::PrivateSession>,
+    /// When the window last stopped showing private tabs.
+    private_left: Option<std::time::Instant>,
     private_projected: (bool, Option<u32>),
     /// The Recently Closed entries the menus were last told of.
     closed_projected: Vec<(ProfileId, zephium_core::ids::ClosedSessionId)>,
@@ -563,6 +565,7 @@ impl Shell {
             media: zephium_core::media::MediaPlayers::default(),
             divider: None,
             private: None,
+            private_left: None,
             private_projected: (false, None),
             closed_projected: Vec::new(),
             roster: profile_roster::RosterState::default(),
@@ -911,6 +914,9 @@ impl Shell {
             }
             Command::ResolveSpaceStorage { space, reply } => {
                 let _ = reply.try_send(self.space_storage_info(space));
+            }
+            Command::ResolveWindowContext { reply } => {
+                let _ = reply.try_send(self.window_context());
             }
             Command::ResolveWebExtensionTarget { tab, reply } => {
                 let _ = reply.try_send(self.web_extension_target(tab));

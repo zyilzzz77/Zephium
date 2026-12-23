@@ -1,6 +1,8 @@
 //! Reading a small file straight into memory, with a download's own headers and cookies (a
 //! `.torrent` file a browser link points to: the site often needs the browser's cookies).
 
+use std::sync::Arc;
+
 use url::Url;
 
 use crate::config::EngineConfig;
@@ -8,6 +10,7 @@ use crate::error::EngineError;
 use crate::http::base_headers;
 use crate::http::client::{ClientSpec, base_tls_config, build_client};
 use crate::http::fetcher::error_chain;
+use crate::public::{PublicOnly, stopped};
 use crate::request::DownloadRequest;
 
 /// A small file read into memory.
@@ -42,7 +45,7 @@ impl SmallResponse {
 }
 
 /// GETs `req.url` with its headers, cookies, referer, user agent and proxy, and returns the
-/// body when it is at most `max` bytes.
+/// body when it is at most `max` bytes. Zephium patch: `public_only` holds here as well.
 pub async fn fetch_small_file(
     cfg: &EngineConfig,
     req: &DownloadRequest,
@@ -71,6 +74,10 @@ pub async fn fetch_small(
     req: &DownloadRequest,
     max: usize,
 ) -> Result<SmallResponse, EngineError> {
+    let public_only: Option<Arc<PublicOnly>> = req.public_only.then(Arc::default);
+    if let Some(guard) = &public_only {
+        guard.admit(&req.url)?;
+    }
     let spec = ClientSpec {
         proxy: req
             .proxy
@@ -88,7 +95,7 @@ pub async fn fetch_small(
             message: format!("TLS setup failed: {e}"),
         })?,
         pool_max_idle: 1,
-        public_only: None,
+        public_only,
     };
     let client = build_client(&spec)?;
     let headers = base_headers(&req.headers, req.cookies.as_deref(), req.referer.as_deref())?;
@@ -97,7 +104,10 @@ pub async fn fetch_small(
         .headers(headers)
         .send()
         .await
-        .map_err(|e| EngineError::network(error_chain(&e)))?;
+        .map_err(|e| match stopped(&e) {
+            true => EngineError::NotPublic,
+            false => EngineError::network(error_chain(&e)),
+        })?;
     let status = resp.status().as_u16();
     let ok = (200..300).contains(&status);
     let too_large = || EngineError::Unsupported {

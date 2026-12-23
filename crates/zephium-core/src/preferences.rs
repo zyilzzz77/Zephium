@@ -11,6 +11,8 @@ pub const KEYS: &[&str] = &[
     "ui.accent",
     "ui.material",
     "ui.reduce-motion",
+    "ui.smooth-scroll",
+    "ui.smooth-scroll-intensity",
     "ui.newtab-greeting",
     "ui.newtab-name",
     "ui.newtab-clock",
@@ -81,12 +83,33 @@ pub const KEYS: &[&str] = &[
     "download-indicator.show-speed",
     "download-indicator.style",
     "download-indicator.position",
+    "clipboard.enabled",
+    "clipboard.record-source",
+    "clipboard.expire",
 ];
 
 /// SmartScreen ships on. Only an explicit persisted false disables the
 /// Windows controller requirement; malformed or missing settings keep it on.
 pub fn smartscreen_required(value: Option<&str>) -> bool {
     value != Some("false")
+}
+
+/// How strongly wheel scrolling is eased until the person chooses, in percent.
+pub const SMOOTH_SCROLL_INTENSITY: u8 = 85;
+
+/// The stored easing strength; anything but a plain 0 to 100 is the default.
+pub fn smooth_scroll_intensity(value: Option<&str>) -> u8 {
+    value
+        .filter(|value| percent(value))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(SMOOTH_SCROLL_INTENSITY)
+}
+
+/// 0 to 100, written the one way the browser writes it.
+fn percent(value: &str) -> bool {
+    value
+        .parse::<u8>()
+        .is_ok_and(|percent| percent <= 100 && value == percent.to_string())
 }
 
 /// Pages "Open specific pages" may hold.
@@ -332,6 +355,9 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
         }
+        "ui.smooth-scroll-intensity" => percent(value),
+        // Days a clipboard entry without a pin outlives its last use.
+        "clipboard.expire" => matches!(value, "never" | "7" | "30"),
         "download-indicator.visibility" => matches!(value, "activity" | "always" | "off"),
         "download-indicator.completion" => matches!(value, "2" | "3" | "5" | "10" | "manual"),
         "download-indicator.show-percentage" | "download-indicator.show-speed" => {
@@ -347,6 +373,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         "search.suggestions"
         | "search.autocomplete"
         | "ui.reduce-motion"
+        | "ui.smooth-scroll"
         | "ui.newtab-greeting"
         | "ui.newtab-name"
         | "ui.newtab-clock"
@@ -373,6 +400,8 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         | "autofill.save-passwords"
         | "autofill.save-cards"
         | "autofill.save-forms"
+        | "clipboard.enabled"
+        | "clipboard.record-source"
         | "focus.breaks" => {
             matches!(value, "true" | "false")
         }
@@ -391,6 +420,24 @@ mod tests {
         for value in ["", "top", "left", "horizontal ", "Vertical", "sidebar"] {
             assert!(!value_allowed("ui.tab-layout", value));
         }
+    }
+
+    #[test]
+    fn smooth_scroll_takes_a_switch_and_a_plain_percentage() {
+        for key in ["ui.smooth-scroll", "ui.smooth-scroll-intensity"] {
+            assert!(KEYS.contains(&key));
+        }
+        assert!(value_allowed("ui.smooth-scroll", "false"));
+        assert!(!value_allowed("ui.smooth-scroll", "85"));
+        for value in ["0", "85", "100"] {
+            assert!(value_allowed("ui.smooth-scroll-intensity", value));
+            assert_eq!(smooth_scroll_intensity(Some(value)).to_string(), value);
+        }
+        for value in ["", "101", "-1", "085", "+5", "8.5", "85%", "true"] {
+            assert!(!value_allowed("ui.smooth-scroll-intensity", value));
+            assert_eq!(smooth_scroll_intensity(Some(value)), 85);
+        }
+        assert_eq!(smooth_scroll_intensity(None), 85);
     }
 
     #[test]

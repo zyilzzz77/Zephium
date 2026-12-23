@@ -480,6 +480,14 @@ pub const REGISTRY: &[CommandSpec] = &[
         split("CmdOrCtrl+Shift+J", "Ctrl+J"),
         Group::Window,
     ),
+    // Ctrl+Shift+V stays paste without formatting, which pages and the
+    // browser's own fields already answer.
+    command(
+        "clipboard.show",
+        "Clipboard History",
+        other_only("Alt+V"),
+        Group::Window,
+    ),
     command("browser.tasks", "Show All Tasks", Keys::NONE, Group::Window),
     command("browser.notes", "Show All Notes", Keys::NONE, Group::Window),
     command("browser.time", "Show Time", Keys::NONE, Group::Window),
@@ -671,6 +679,15 @@ pub const REGISTRY: &[CommandSpec] = &[
 /// Commands only macOS carries out. WebView2 offers saved passwords itself
 /// as a field takes focus, so Windows has nothing to open.
 const MAC_ONLY: &[&str] = &["page.autofillPassword"];
+/// Clipboard history listens to the Windows clipboard.
+const OTHER_ONLY: &[&str] = &["clipboard.show"];
+
+fn exists_on(id: &str, platform: Platform) -> bool {
+    match platform {
+        Platform::Mac => !OTHER_ONLY.contains(&id),
+        Platform::Other => !MAC_ONLY.contains(&id),
+    }
+}
 
 /// Overrides one person may hold. Bounded so a stored keymap can never grow
 /// past the registry it describes.
@@ -721,7 +738,7 @@ pub fn resolve(overrides: &HashMap<String, String>) -> Vec<ResolvedCommand> {
 fn resolve_on(overrides: &HashMap<String, String>, platform: Platform) -> Vec<ResolvedCommand> {
     REGISTRY
         .iter()
-        .filter(|c| platform == Platform::Mac || !MAC_ONLY.contains(&c.id))
+        .filter(|c| exists_on(c.id, platform))
         .map(|c| {
             let canonical =
                 |text: &str| Accelerator::parse(text, platform).map(|a| a.format(platform));
@@ -846,6 +863,22 @@ mod tests {
         };
         assert!(offered(Platform::Mac));
         assert!(!offered(Platform::Other));
+    }
+
+    #[test]
+    fn clipboard_history_is_offered_only_where_it_listens_and_leaves_plain_paste_alone() {
+        let find = |platform| {
+            resolve_on(&HashMap::new(), platform)
+                .into_iter()
+                .find(|c| c.id == "clipboard.show")
+        };
+        assert_eq!(find(Platform::Mac), None);
+        let command = find(Platform::Other).expect("offered on Windows");
+        assert_eq!(command.accelerator.as_deref(), Some("Alt+V"));
+        assert!(get("clipboard.show").is_some_and(CommandSpec::customizable));
+        assert!(!resolve_on(&HashMap::new(), Platform::Other)
+            .iter()
+            .any(|c| c.accelerator.as_deref() == Some("Ctrl+Shift+V")));
     }
 
     #[test]

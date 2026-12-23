@@ -15,6 +15,7 @@
   import DragMark from "$shared/ui/DragMark";
   import AudioControl from "$shared/ui/AudioControl";
   import CaptureControl from "$shared/ui/CaptureControl";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   import SpacePeek from "./SpacePeek.svelte";
   import RailSpaces from "./RailSpaces.svelte";
   import { uiCommands as ui } from "$domain/ui-commands";
@@ -149,6 +150,7 @@
       bind:this={scroller}
       data-sheet="current"
       use:rememberScroll={`${tabs.profile()?.id}/${tabs.activeSpaceId()}/rail`}
+      use:smoothScroll
       class="rail-scroller scroll-edges"
       data-under-panel
       data-glide-scroller

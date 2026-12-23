@@ -94,7 +94,7 @@ pub(crate) fn build_client(spec: &ClientSpec) -> Result<reqwest::Client, EngineE
     if let Some(guard) = &spec.public_only {
         b = b
             .redirect(guard.redirects(MAX_REDIRECTS))
-            .dns_resolver(Arc::new(crate::public::PublicResolver(guard.clone())));
+            .dns_resolver(Arc::new(crate::public::PublicResolver::new(guard.clone())));
     }
     b = match spec.http {
         HttpPreference::Http1Only => b.http1_only(),

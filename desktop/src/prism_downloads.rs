@@ -48,9 +48,6 @@ const JOB_EVENT_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_PENDING_QUICK: usize = 16;
 /// Most clips of one post handed to yt-dlp (X allows four items a post).
 const MAX_POST_CLIPS: usize = 4;
-/// One-click intents come from page-world script, which a page can forge:
-/// at most one per tab in this interval is honored.
-const QUICK_INTERVAL: Duration = Duration::from_millis(1500);
 
 static MANAGER: OnceLock<PrismManager> = OnceLock::new();
 static ENGINE: OnceLock<Weak<WebviewEngine>> = OnceLock::new();
@@ -87,26 +84,6 @@ fn take_pending() -> Vec<(ProfileId, Pending)> {
 fn last_emitted() -> &'static Mutex<HashMap<String, (Instant, PrismStatus)>> {
     static LAST: OnceLock<Mutex<HashMap<String, (Instant, PrismStatus)>>> = OnceLock::new();
     LAST.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Whether a one-click intent of `tab` may start a download now.
-fn admit_quick(tab: ItemId, now: Instant) -> bool {
-    static LAST: OnceLock<Mutex<HashMap<ItemId, Instant>>> = OnceLock::new();
-    let mut last = LAST
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if last
-        .get(&tab)
-        .is_some_and(|at| now.duration_since(*at) < QUICK_INTERVAL)
-    {
-        return false;
-    }
-    if last.len() > 1024 {
-        last.retain(|_, at| now.duration_since(*at) < QUICK_INTERVAL);
-    }
-    last.insert(tab, now);
-    true
 }
 
 fn manager() -> Option<&'static PrismManager> {
@@ -788,6 +765,8 @@ fn detected(media: &zephium_engine::GrabbedMedia) -> Option<DetectedMediaView> {
     })
 }
 
+/// Presses arrive here checked: the engine lets through only those made in
+/// the tab on screen, for the site it shows, at a person's pace.
 async fn media_observed(observed: MediaGrabObserved) {
     let Some(app) = APP.get() else {
         return;
@@ -825,10 +804,6 @@ async fn media_observed(observed: MediaGrabObserved) {
             continue;
         }
         if intent.kind == MediaIntentKind::Image {
-            if !admit_quick(observed.tab_id, Instant::now()) {
-                note("image intent throttled");
-                continue;
-            }
             images::image_download(
                 observed.storage_profile,
                 observed.tab_id,
@@ -839,10 +814,6 @@ async fn media_observed(observed: MediaGrabObserved) {
             continue;
         }
         if saves_whole_post(media.site, intent.kind, &intent.media) {
-            if !admit_quick(observed.tab_id, Instant::now()) {
-                note("post intent throttled");
-                continue;
-            }
             post_download(
                 observed.storage_profile,
                 Some(observed.tab_id),
@@ -869,10 +840,6 @@ async fn media_observed(observed: MediaGrabObserved) {
                 },
             ),
             MediaIntentAction::QuickDownload => {
-                if !admit_quick(observed.tab_id, Instant::now()) {
-                    note("quick intent throttled");
-                    continue;
-                }
                 quick_download(observed.storage_profile, Some(observed.tab_id), media, None).await;
             }
         }
@@ -1124,6 +1091,7 @@ async fn quick_download(
         cookies,
         user_agent,
         subtitles: settings.subtitles,
+        from_page: tab.is_some(),
     };
     if !manager.tools_status().await.ready {
         hold_for_tools(profile, Pending::Media(Box::new(start)));
@@ -1739,6 +1707,7 @@ pub(crate) async fn prism_media_download(
         cookies,
         user_agent,
         subtitles: input.subtitles,
+        from_page: tab.is_some(),
     };
     if !manager.tools_status().await.ready {
         hold_for_tools(profile, Pending::Media(Box::new(start)));
@@ -2191,16 +2160,6 @@ mod tests {
     }
 
     #[test]
-    fn quick_intents_are_throttled_per_tab() {
-        let (a, b) = (ItemId::generate(), ItemId::generate());
-        let now = Instant::now();
-        assert!(admit_quick(a, now));
-        assert!(!admit_quick(a, now + Duration::from_millis(200)));
-        assert!(admit_quick(b, now + Duration::from_millis(200)));
-        assert!(admit_quick(a, now + QUICK_INTERVAL));
-    }
-
-    #[test]
     fn cached_settings_default_until_read() {
         let profile = ProfileId::generate();
         assert_eq!(cached_settings(profile), PrismSettings::default());
@@ -2305,6 +2264,58 @@ mod tests {
         }
         let long = format!(r"\\?\D:\{}", "a".repeat(240));
         assert_eq!(plain_path(&long), PathBuf::from(&long));
+    }
+
+    /// The browser's own download, from the hand-over to the finished file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_taken_over_lands_in_the_picked_folder() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = tempfile::tempdir().unwrap();
+        let picked = root.path().join("Berkas saya");
+        std::fs::create_dir(&picked).unwrap();
+        let manager = PrismManager::new(
+            root.path().join("tools"),
+            Arc::new(zephium_prism::MemoryStore::default()),
+            Arc::new(|_| PrismProxy {
+                mode: PrismProxyMode::Direct,
+                ..PrismProxy::system()
+            }),
+            Arc::new(|_| {}),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = socket.read(&mut [0; 4096]).await;
+                    let head =
+                        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nisi: ";
+                    let _ = socket.write_all(head.as_bytes()).await;
+                });
+            }
+        });
+        let request = zephium_engine::PrismHandoffRequest {
+            storage_profile: ProfileId::generate(),
+            url: format!("http://{at}/arsip.bin"),
+            file_name: Some("arsip.bin".into()),
+            total_bytes: Some(5),
+            cookies: None,
+        };
+        let notice = take_browser_download_with(Some(&manager), Some(picked.clone()), request);
+        assert_eq!(notice.kind, PrismNoticeKind::FileTakenOver);
+        let saved = picked.join("arsip.bin");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !saved.is_file() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(std::fs::read(&saved).unwrap(), b"isi: ");
+        // Nothing of it is anywhere else, and nothing half done is left.
+        let names = |dir: &std::path::Path| -> Vec<_> {
+            let entries = std::fs::read_dir(dir).unwrap();
+            entries.map(|entry| entry.unwrap().file_name()).collect()
+        };
+        assert_eq!(names(&picked), ["arsip.bin"]);
+        assert!(!names(root.path()).contains(&"arsip.bin".into()));
     }
 
     #[test]

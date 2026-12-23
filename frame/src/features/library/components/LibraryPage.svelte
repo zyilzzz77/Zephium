@@ -6,6 +6,7 @@
   import { handleNativeSection } from "$features/settings";
   import LazyView from "$shared/ui/LazyView";
   import IconButton from "$shared/ui/IconButton";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
   let { kind }: { kind: "downloads" } = $props();
   function openSettings(section: string) {
@@ -25,7 +26,7 @@
           openSettings={() => openSettings("settings.section.downloads")}
         />{/await}{/if}
   </header>
-  <div class="library-content">
+  <div class="library-content" use:smoothScroll>
     <header class="settings-page-heading">
       <h1>{m.browser_downloads_title()}</h1>
       <p>{m.browser_downloads_description()}</p>

@@ -342,6 +342,16 @@ blocks script windows itself, so the host opens WebKit's
 document is an allowed origin, and while the gate is open it believes a request only
 when that is still true, reading the gate from WebKit because a native popup shares
 its opener's preferences. The per-second burst limit still applies.
+
+WebView2's `ExecuteScript` counts as the person using the page: it would admit a
+window, fullscreen or sound nobody clicked for. Whatever the browser runs in a page by
+itself, once or on a timer, therefore goes through `Runtime.evaluate` without a user
+gesture (`platform/windows/page_script.rs`); `ExecuteScript` is left to what the person
+asks for, such as filling a form. The page's own globals are reached through `window`,
+which a page cannot replace, never through `globalThis`. A closed list of sites made for
+playing or for messages (`host/site_permissions.rs`) may start with sound through
+WebView2's autoplay permission, set in the human profile and never asked for; every other
+site waits for the first click, and agent and Work profiles never hear of the list.
 Back, forward, and stop use native WebView operations instead of page-overridable
 JavaScript history/window calls. Native URL/history observers are mandatory on all three
 platforms. They deduplicate bounded state and close the view if an engine source escapes
@@ -584,14 +594,27 @@ keeps it to 80 characters, so it is always one directory and never a path.
 stream that is one whole MP4 file on an `https` address may then be fetched by the
 Prism engine, through the Space's proxy, connections and speed limit. A stream that
 would need the Space's cookies never takes this way, and the engine drops cookies
-when an address leads to another site. Any refusal, including a 403 or a web page in
-place of the file, removes what was fetched and hands the download to yt-dlp. A
-paused one stores the page's address, never the signed address of the stream.
+and other credentials when an address leads to another scheme, host or port. When a
+page named the video, this way leads to the public web only, as for the files below;
+yt-dlp resolves names and follows redirects by itself and is not held to that. Any
+refusal, including a 403 or a web page in place of the file, removes what was fetched
+and hands the download to yt-dlp. A paused one stores the page's address, never the
+signed address of the stream.
+
+**Presses of the in-page download button.** The button's script shares the page's world.
+It answers only to a word the page never sees, touches its button with functions taken
+before any page script, and keeps presses where no method of the page's takes part. Rust
+believes none of it: a press counts only from a tab on screen, never a private one, that
+still shows the document it was asked of; for media of the site the browser knows that tab
+to show; when the browser itself says a person has used that document; and at a person's
+pace, by tab, by the files it names and over all tabs (`host/press_gate.rs`).
 
 **Files a page names.** The in-page button's addresses come from page-world script.
 Rust admits only public `https` ones without credentials; the engine applies the same
-rule to every redirect and to what the name resolves to, except behind a proxy that
-resolves names itself. A post's files must also be on its site's own CDN. The answer
+rule to every redirect and to every address the name resolves to, and connects to no
+other, except behind a proxy that resolves names itself. Thumbnails, which are fetched
+without a press, are held to the same. A post's files must also be on its site's own CDN.
+The answer
 must be an image or a video, which also sets the file's extension. No cookies are
 sent; the Referer is the site's, or for a single image the tab's origin alone, taken
 from the browser. A download the person starts or a page's ordinary download is not
@@ -1066,6 +1089,46 @@ Store/repository reopen while denying stale authority. They use a bounded
 native fake. These structural tests do not qualify ordinary native adapters;
 release enablement still requires the platform and lifecycle evidence described
 below.
+
+Clipboard history (Windows, off until switched on) records what the person copies in any
+program. A thread with a message-only window hears `WM_CLIPBOARDUPDATE`; nothing polls.
+Whether a copy may be recorded is decided before its content is read. It is not when the
+window shows private tabs, when the process that owns the clipboard serves a private page,
+when a private window exists and the owner is unknown or the shell or engine does not
+answer in time, or when the copy carries `ExcludeClipboardContentFromMonitorProcessing`,
+`Clipboard Viewer Ignore`, or `CanIncludeInClipboardHistory` at zero or unreadable. The
+clipboard's sequence number must still be the one that was judged. A source is a program's
+name and file name, or a website's host and page title; the schema refuses a path, a query
+or a user name in either, and the person can switch sources off. The active tab names a
+copy only when its own storage profile's process made it. Text is at most 1 MB; pictures
+are decoded within 64 MB, stored again from their pixels alone, and never read from SVG.
+For a few seconds after private tabs were shown, a copy also counts only when a regular
+page's process or another named program certainly made it.
+
+Texts, their previews and pictures are sealed with AES-256-GCM before they reach the
+application database or `clipboard/`, each bound to its own entry, with a random key that
+DPAPI keeps for the current Windows user (`content_key.rs`, META v36). Entries are named by
+a keyed fingerprint, since a plain hash of something short can be guessed. The database can
+sort and count entries and cannot read them; search opens one at a time in memory, and
+nothing opened is written anywhere. What stays readable is when and where something was
+copied, whether it is text or a picture, and its size. Entries kept plain by META v35 are
+sealed at the next start, before the listener; their files are overwritten and the
+write-ahead log emptied only once the sealed form is stored. A key that does not open (the
+profile was moved to another account) locks the history: nothing is recorded, shown or
+deleted until the person clears it. Clearing everything takes the key along. Sealing
+protects the files, not the session: a program running as the same user can ask DPAPI too,
+and a password copied from a program that sets none of the marks above is kept until it is
+deleted or makes room. Diagnostics carry fixed reason codes. Choosing an entry writes it
+with the history's own mark and sends the paste command to the page in front through that
+view's DevTools channel, never as system-wide input; a page that did not take it leaves it
+on the clipboard, and the person is told.
+
+The interface loads its pictures from `zephium-media`, a scheme registered for Zephium's own
+windows and answered for the main one alone. A request must be a `GET`, and any `Origin` or
+`Referer` must be the interface's own; a path is made only of the names the interface makes.
+Files are read through `read_contained`: one ordinary name at a time below a fixed folder,
+from a handle that is checked to be that very file, so links, junctions, second names,
+streams and device names lead nowhere.
 
 Logical content views have a warm set and two watermarks. The most recently used hidden
 pages (two by default and to save memory, ten to keep tabs ready) stay resident; every

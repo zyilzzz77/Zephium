@@ -16,6 +16,8 @@ mod browser_windows_qualification;
 mod browsing_data;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod certificates;
+#[cfg(target_os = "windows")]
+pub(crate) mod clipboard;
 #[cfg(target_os = "macos")]
 mod closing;
 mod construction;
@@ -59,6 +61,8 @@ mod page_permissions;
 pub(crate) mod page_reader;
 mod permits;
 mod popup_sites;
+#[cfg(any(target_os = "windows", test))]
+mod press_gate;
 mod profiles;
 mod resources;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -70,6 +74,7 @@ mod scriptlets;
 mod scriptlets;
 mod scripts;
 mod site_permissions;
+pub(crate) mod smooth_scroll;
 mod stages;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod store_button;
@@ -230,6 +235,8 @@ struct ObservedView {
     request_witness: Option<crate::platform::imp::RequestWitness>,
     #[cfg(target_os = "windows")]
     scriptlet: scriptlets::ViewScriptlet,
+    #[cfg(target_os = "windows")]
+    smooth_scroll: smooth_scroll::SmoothScrollSlot,
     // The DevTools window id of this exact controller, which never changes:
     // asked once instead of on every extension toolbar refresh.
     #[cfg(target_os = "windows")]
@@ -463,6 +470,25 @@ impl ObservedView {
     }
 }
 
+impl ObservedView {
+    /// Runs a script the browser itself wants run, and answers with its value
+    /// as JSON. On Windows it is told apart from the person's own click,
+    /// which `evaluate_script` counts as; WebKit offers no such choice.
+    fn evaluate_passively(&self, script: &str, done: impl Fn(String) + Send + 'static) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewExtWindows as _;
+            crate::platform::imp::evaluate_passively(&self.view.webview(), script, move |value| {
+                done(value.unwrap_or_else(|| "null".into()));
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        self.view
+            .evaluate_script_with_callback(script, done)
+            .is_ok()
+    }
+}
+
 impl Deref for ObservedView {
     type Target = WebView;
 
@@ -626,6 +652,12 @@ pub(crate) struct EngineHost {
     blocker_sites: HashMap<ProfileId, content_styles::SitePreferencesSlot>,
     blocker_navigation: HashMap<ProfileId, content_styles::NavigationSlot>,
     popup_sites: HashMap<ProfileId, Rc<popup_sites::PopupSites>>,
+    /// How many presses of the in-page download buttons still count.
+    #[cfg(target_os = "windows")]
+    press_gate: press_gate::PressGate,
+    /// Profiles told which sites may start with sound.
+    #[cfg(target_os = "windows")]
+    players_allowed: HashSet<ProfileId>,
     /// Handed from a native new-tab request to the view it builds, so a
     /// download that tab starts at once is asked about on its opener.
     #[cfg(any(target_os = "macos", target_os = "windows"))]

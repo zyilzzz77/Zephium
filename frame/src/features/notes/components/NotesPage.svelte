@@ -22,6 +22,7 @@
   import * as m from "$shared/i18n/messages";
   import { lagging } from "$shared/lib/lag.svelte";
   import { isComposing } from "$shared/lib/keyboard";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   import NoteList from "./NoteList.svelte";
   import NoteView from "./NoteView.svelte";
   import NoteNotice from "./NoteNotice.svelte";
@@ -283,6 +284,7 @@
         </header>
         {#key note.version}
           <div
+            use:smoothScroll
             class="stage-scroll"
             use:enter={"forward"}
             onscroll={(event) => (scrolled = event.currentTarget.scrollTop > 56)}

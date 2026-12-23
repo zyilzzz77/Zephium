@@ -43,6 +43,9 @@ pub struct MediaStart {
     /// session cookies to it).
     pub user_agent: Option<String>,
     pub subtitles: bool,
+    /// A page named the address, through its button or its list, rather than
+    /// the person: the fast way then only fetches from the public web.
+    pub from_page: bool,
 }
 
 impl std::fmt::Debug for MediaStart {
@@ -734,11 +737,12 @@ async fn save_direct(
     start: &MediaStart,
 ) -> Option<prism_video::Result<PathBuf>> {
     let (inner, profile) = (job.inner, job.profile);
-    let request = stream.request(
+    let mut request = stream.request(
         &start.dir,
         &inner.settings(profile),
         &(inner.proxy)(profile),
     );
+    request.public_only = start.from_page;
     let resume = inner
         .record_of(profile, job.id)
         .and_then(|record| record.checkpoint)
@@ -1238,11 +1242,22 @@ mod tests {
         answer: crate::direct::tests::Answer,
         data: Arc<Vec<u8>>,
     ) -> (PathBuf, Vec<String>) {
+        let (path, files, _) = saved_for(root, answer, data, false).await;
+        (path, files)
+    }
+
+    /// Also answers how many bytes the stream's own server sent.
+    async fn saved_for(
+        root: &Path,
+        answer: crate::direct::tests::Answer,
+        data: Arc<Vec<u8>>,
+        from_page: bool,
+    ) -> (PathBuf, Vec<String>, usize) {
         use crate::direct::tests as web;
         let dir = root.join("saved");
         std::fs::create_dir(&dir).unwrap();
         let (inner, service) = with_fake_ytdlp(root, &dir.join("by yt-dlp.mp4"));
-        let (stream, _) = web::serve(data, answer).await;
+        let (stream, sent) = web::serve(data, answer).await;
         let page = "http://127.0.0.1/watch";
         let start = MediaStart {
             url: Url::parse(page).unwrap(),
@@ -1253,6 +1268,7 @@ mod tests {
             cookies: None,
             user_agent: None,
             subtitles: false,
+            from_page,
         };
         let path = save_video(
             &Job {
@@ -1269,7 +1285,20 @@ mod tests {
         )
         .await
         .unwrap();
-        (path, web::files(&dir))
+        let sent = sent.load(std::sync::atomic::Ordering::SeqCst);
+        (path, web::files(&dir), sent)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_never_leads_the_fast_way_into_the_local_network() {
+        use crate::direct::tests::{body, Answer};
+        // The same stream on this computer, linked by a person and by a page.
+        for from_page in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let data = body(1 << 20);
+            let (_, _, sent) = saved_for(root.path(), Answer::File, data, from_page).await;
+            assert_eq!(sent > 0, !from_page);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1315,6 +1344,7 @@ mod tests {
                 cookies: None,
                 user_agent: None,
                 subtitles: false,
+                from_page: false,
             };
             // A stored job. It ends by itself at once: this manager's own
             // tools folder is empty.
@@ -1402,6 +1432,99 @@ mod tests {
         assert!(has(b"avc1") && has(b"mp4a"));
     }
 
+    /// Whatever a page names, yt-dlp reads it as an address or a search and
+    /// never as one of its options: `--` stands right before it, nothing
+    /// follows it, and nothing of it shows up among the options.
+    #[test]
+    fn nothing_a_page_names_becomes_an_option_of_ytdlp() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = VideoService::new(
+            dir.path().join("tools"),
+            video_options(None, &PrismSettings::default()),
+        );
+        let start = MediaStart {
+            url: Url::parse("https://example.com/").unwrap(),
+            dir: dir.path().to_owned(),
+            preset: VideoPreset::BestMp4_1080p,
+            page_title: Some("--exec=calc".into()),
+            thumbnail_url: None,
+            cookies: None,
+            user_agent: None,
+            subtitles: false,
+            from_page: true,
+        };
+        let lines = |target: &str, ctx: &RequestContext| {
+            let info = crate::direct::tests::info(target, "https://cdn.example/v.mp4");
+            let info = VideoInfo {
+                title: "--exec=calc".into(),
+                ..info
+            };
+            let choice = video(1080, 1);
+            let output = output_for(&choice, &start);
+            let job = service.plan_ytdlp_forced(&info, &choice, &output, ctx);
+            [
+                service.ytdlp_command_line(&job, None),
+                prism_video::probe::probe_args(target, ctx),
+            ]
+        };
+        let hold = |target: &str, ctx: &RequestContext| {
+            for line in lines(target, ctx) {
+                let at = line.iter().position(|arg| arg == "--").unwrap();
+                assert_eq!(line[at + 1..], [target.to_owned()], "{line:?}");
+                for arg in &line[..at] {
+                    for never in [
+                        "--exec",
+                        "--config",
+                        "--cookies-from-browser",
+                        "--batch-file",
+                        "--netrc",
+                        "--plugin-dirs",
+                        "--allow-unplayable",
+                        "--downloader",
+                    ] {
+                        assert!(!arg.starts_with(never), "{arg}");
+                    }
+                }
+            }
+        };
+        for page in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.tiktok.com/@a/video/7000000000000000000",
+            "https://www.instagram.com/p/C1abc/",
+            "https://www.facebook.com/reel/2282986745765292/",
+            "https://x.com/nasa/status/1900000000000000001",
+            "https://www.reddit.com/r/pics/comments/1abcde/my_cat/",
+            "https://www.threads.com/@zuck/post/DhD-7YKEjlC",
+            "https://site.example/--exec=calc?--config-location=x#-o",
+        ] {
+            let url = validate_url(page).unwrap();
+            let agent = "Mozilla/5.0 (Windows NT 10.0) --exec=calc";
+            let ctx = request_context(&url, None, Some(agent));
+            hold(url.as_str(), &ctx);
+        }
+        // A song is a search whose words a page chose; one of dashes alone is
+        // no song.
+        assert!(crate::lookup::AudioTrack::new("-o", "--").is_none());
+        for (artist, title) in [("--exec", "calc"), ("-o", "-- x"), ("A\n--exec", "T\0")] {
+            let track = crate::lookup::AudioTrack::new(artist, title).unwrap();
+            assert!(track.query().starts_with("ytsearch1:"));
+            assert!(!track.query().contains(['\n', '\0']));
+            hold(&track.query(), &RequestContext::default());
+        }
+        for refused in [
+            "--exec=calc",
+            "-o/tmp/x",
+            " --config-location=//evil/x",
+            "ytsearch:--exec",
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "https:--exec",
+        ] {
+            let kept = validate_url(refused);
+            assert!(kept.is_err() || kept.unwrap().as_str().starts_with("https://"));
+        }
+    }
+
     #[test]
     fn zephium_keeps_its_own_ytdlp_with_the_youtube_solver_and_a_short_probe() {
         let o = video_options(None, &PrismSettings::default());
@@ -1422,6 +1545,7 @@ mod tests {
             cookies: None,
             user_agent: None,
             subtitles: false,
+            from_page: false,
         };
         let o = output_for(&video(1080, 1), &start);
         assert!(!o.embed_thumbnail && !o.write_thumbnail);

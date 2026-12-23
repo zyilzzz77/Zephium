@@ -197,7 +197,10 @@ fn reserve_blob_temporary(
     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
-fn publish_file(temporary: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn publish_file(
+    temporary: &std::path::Path,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     return crate::windows_file_identity::publish_file(temporary, path);
     #[cfg(not(target_os = "windows"))]
@@ -374,22 +377,10 @@ impl MediaStore {
     }
     pub fn read(&self, profile: ProfileId, digest: &str, max: usize) -> Option<Vec<u8>> {
         let retired = self.retired.lock().unwrap_or_else(|p| p.into_inner());
-        if retired.contains(&profile) {
+        if retired.contains(&profile) || !valid_digest(digest) {
             return None;
         }
-        let path = self.blob_path(profile, digest)?;
-        let metadata = std::fs::metadata(&path).ok()?;
-        if !metadata.is_file() || metadata.len() > max as u64 {
-            return None;
-        }
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .ok()?
-            .take(max as u64 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() <= max).then_some(bytes)
+        crate::read_contained(&self.root, &[&profile.to_string(), digest], max)
     }
 }
 

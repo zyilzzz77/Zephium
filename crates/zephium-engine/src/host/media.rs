@@ -170,14 +170,38 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
 
 /// Acts on the element the watch follows. Run as the browser's own gesture,
 /// in the content world automatic picture in picture uses, never the page's.
+///
+/// Most players follow their element, whoever turns it. One that keeps its own
+/// idea of what plays is asked through its own button: turned behind its back,
+/// its next press would seem to do nothing. The element is still turned when
+/// that button does not answer.
 pub(super) const MEDIA_ACTION_JS: &str = r#"(async (action, value) => {
   __CHOOSE__
+  const BUTTONS = {'open.spotify.com': '[data-testid="control-button-playpause"]'};
+  const playing = el => !el.paused && !el.ended;
+  const turned = (el, wanted) => new Promise(done => {
+    const event = wanted ? 'play' : 'pause';
+    const end = () => { el.removeEventListener(event, end); done(); };
+    el.addEventListener(event, end);
+    setTimeout(end, 400);
+    if (playing(el) === wanted) end();
+  });
   try {
     const el = choose(documents());
     if (!el) return false;
-    if (action === 'play') await el.play();
-    else if (action === 'pause') el.pause();
-    else if (action === 'seek') {
+    if (action === 'play' || action === 'pause') {
+      const wanted = action === 'play';
+      const own = BUTTONS[globalThis.location?.hostname];
+      for (let presses = 0; own && presses < 2 && playing(el) !== wanted; presses++) {
+        const button = document.querySelector(own);
+        if (!button || button.disabled) break;
+        button.click();
+        await turned(el, wanted);
+      }
+      if (playing(el) === wanted) return true;
+      if (wanted) await el.play();
+      else el.pause();
+    } else if (action === 'seek') {
       if (!isFinite(el.duration)) return false;
       el.currentTime = Math.min(Math.max(0, value), el.duration);
     } else if (action === 'pip') {

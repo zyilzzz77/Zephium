@@ -1,13 +1,18 @@
-//! The media grabber: a nonce-keyed page script finds downloadable videos
-//! and records presses of its in-page Download pill; the host polls the
-//! visible tab and hands bounded, re-validated results to an observer. Page
-//! output is untrusted data, never authority: the observer re-validates
-//! every URL before anything is downloaded.
+//! The media grabber: a page script finds downloadable videos and records
+//! presses of its in-page Download button; the host polls the visible tab and
+//! hands bounded, re-validated results to an observer. Page output is
+//! untrusted data, never authority: a press counts only for the site and the
+//! document the browser knows the tab to show, only when the browser itself
+//! saw a person use that document, and only at a person's pace. The observer
+//! re-validates every URL before anything is downloaded.
 
 use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::Value;
 use zephium_core::ids::{ItemId, ProfileId};
+
+#[cfg(target_os = "windows")]
+use crate::navigation_epoch::NavigationEpoch;
 
 #[cfg(target_os = "windows")]
 const SCRIPT_TEMPLATE: &str = include_str!("media_grabber_script.js");
@@ -26,7 +31,7 @@ pub const MAX_GRABBED_TRACKS: usize = 50;
 const TRACKS_HOST: &str = "open.spotify.com";
 
 /// One video the page shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GrabbedMedia {
     pub url: String,
     pub site: String,
@@ -45,7 +50,7 @@ pub struct GrabbedMedia {
 }
 
 /// Something under the button that no address reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrabBlocked {
     /// A video the page feeds from memory (`blob:`), with no page yt-dlp
     /// reads.
@@ -54,7 +59,7 @@ pub enum GrabBlocked {
     InlineImage,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaIntentKind {
     Quick,
     Picker,
@@ -73,21 +78,21 @@ pub struct MediaGrabButtons {
 
 /// A song as the page's text names it. Untrusted text, only bounded here:
 /// the host cleans it before it can name a search.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GrabbedTrack {
     pub artist: String,
     pub title: String,
 }
 
 /// What a press on Spotify lists its songs as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrabbedCollection {
     Album,
     Playlist,
 }
 
 /// The songs of a press on Spotify: names only, never an audio address.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GrabbedTracks {
     /// The playlist's or album's name; `None` for the song now playing.
     pub collection: Option<String>,
@@ -101,7 +106,7 @@ pub struct GrabbedTracks {
 }
 
 /// A trusted press of the pill.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MediaIntent {
     pub kind: MediaIntentKind,
     pub media: GrabbedMedia,
@@ -378,11 +383,52 @@ pub(crate) fn parse_drain(raw: &str) -> (Vec<GrabbedMedia>, Vec<MediaIntent>) {
     (media, intents)
 }
 
+/// The name the page script goes by in its page, and the word it answers to.
+/// A page can find the first and never sees the second.
+#[cfg(target_os = "windows")]
+#[derive(Clone)]
+pub(super) struct Access {
+    key: String,
+    token: String,
+}
+
+#[cfg(target_os = "windows")]
+impl Access {
+    pub(super) fn new() -> windows_core::Result<Self> {
+        let random = || windows_core::GUID::new().map(|g| g.to_u128());
+        Ok(Self {
+            key: format!("__zephium_mg_{:032x}__", random()?),
+            token: format!("{:032x}{:032x}", random()?, random()?),
+        })
+    }
+
+    pub(super) fn script(&self) -> String {
+        SCRIPT_TEMPLATE
+            .replace("__ZEPHIUM_MG_KEY__", &self.key)
+            .replace("__ZEPHIUM_MG_TOKEN__", &self.token)
+    }
+
+    /// Asks the script for what it found. `window` is the one name for the
+    /// page's global object that the page itself cannot put another in for:
+    /// whatever answers to `globalThis` would be handed the token.
+    pub(super) fn drain(&self, show: MediaGrabButtons) -> String {
+        let Self { key, token } = self;
+        format!(
+            "window[{key:?}]?.drain({token:?}, {}, {}, {}) ?? \"{{}}\"",
+            show.videos, show.search_images, show.web_images
+        )
+    }
+}
+
+/// Whether a person has used this document, as the browser keeps it.
+#[cfg(target_os = "windows")]
+pub(super) const WAS_USED: &str = "navigator.userActivation.hasBeenActive";
+
 /// Per-view grabber state.
 #[derive(Default)]
 pub(super) struct MediaGrabSlot {
     #[cfg(target_os = "windows")]
-    nonce: Option<String>,
+    access: Option<Access>,
     #[cfg(target_os = "windows")]
     poll: Option<crate::platform::imp::ContentPolicyTimeout>,
     #[cfg(target_os = "windows")]
@@ -393,27 +439,18 @@ pub(super) struct MediaGrabSlot {
 
 #[cfg(target_os = "windows")]
 impl MediaGrabSlot {
-    pub(super) fn new_enabled() -> (Self, String) {
-        let raw = windows_core::GUID::new()
-            .map(|g| g.to_u128())
-            .unwrap_or_else(|_| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(7)
-                    ^ (u128::from(std::process::id()) << 64)
-            });
-        let nonce = format!("__zephium_mg_{raw:032x}__");
-        let script = SCRIPT_TEMPLATE.replace("__ZEPHIUM_MG_KEY__", &nonce);
-        (
+    /// `None` when Windows has no random numbers to give: without a secret
+    /// there are no buttons.
+    pub(super) fn new_enabled() -> Option<(Self, String)> {
+        let access = Access::new().ok()?;
+        let script = access.script();
+        Some((
             Self {
-                nonce: Some(nonce),
-                poll: None,
-                in_flight: false,
-                last_media: Vec::new(),
+                access: Some(access),
+                ..Self::default()
             },
             script,
-        )
+        ))
     }
 }
 
@@ -423,7 +460,7 @@ impl super::EngineHost {
         let Some(view) = self.views.get(&id) else {
             return;
         };
-        if view.media_grab.nonce.is_none() || view.media_grab.poll.is_some() {
+        if view.media_grab.access.is_none() || view.media_grab.poll.is_some() {
             return;
         }
         if !self.hidden.contains(&id) {
@@ -445,7 +482,7 @@ impl super::EngineHost {
         let Some(view) = self.views.get_mut(&id) else {
             return;
         };
-        if view.media_grab.nonce.is_none() {
+        if view.media_grab.access.is_none() {
             return;
         }
         view.media_grab.poll =
@@ -475,21 +512,18 @@ impl super::EngineHost {
             self.schedule_media_grab_poll(id);
             return;
         }
-        let Some(nonce) = view.media_grab.nonce.clone() else {
+        let Some(access) = view.media_grab.access.as_ref() else {
             return;
         };
+        let script = access.drain(show);
+        let asked = view.navigation.current_committed();
         view.media_grab.in_flight = true;
-        let script = format!(
-            "globalThis[{nonce:?}]?.drain({}, {}, {}) ?? \"{{}}\"",
-            show.videos, show.search_images, show.web_images
-        );
-        let started = view
-            .view
-            .evaluate_script_with_callback(&script, move |raw| {
-                let _ =
-                    super::try_with(move |host| host.handle_media_grab_drain(id, profile, &raw));
+        let started = view.evaluate_passively(&script, move |raw| {
+            let _ = super::try_with(move |host| {
+                host.handle_media_grab_drain(id, profile, asked, &raw);
             });
-        if started.is_err() {
+        });
+        if !started {
             if let Some(view) = self.views.get_mut(&id) {
                 view.media_grab.in_flight = false;
             }
@@ -497,32 +531,14 @@ impl super::EngineHost {
         }
     }
 
-    fn handle_media_grab_drain(&mut self, id: ItemId, profile: ProfileId, raw: &str) {
-        let (media, mut intents) = parse_drain(raw);
-        // The page shares the script's world and could forge a press: an
-        // intent counts only for media of the site the tab itself shows, and
-        // never on a site this Space blocked from downloading.
-        if !intents.is_empty() {
-            let page = self
-                .views
-                .get(&id)
-                .and_then(|view| view.navigation.committed_snapshot())
-                .map(|(_, page)| page);
-            let blocked = page.as_deref().is_some_and(|page| {
-                self.downloads
-                    .as_ref()
-                    .is_some_and(|downloads| downloads.site_blocked(profile, page))
-            });
-            intents.retain(|intent| {
-                !blocked
-                    && page
-                        .as_deref()
-                        .is_some_and(|page| intent_admitted(page, &intent.media))
-            });
-            for intent in &mut intents {
-                intent.page = page.clone();
-            }
-        }
+    fn handle_media_grab_drain(
+        &mut self,
+        id: ItemId,
+        profile: ProfileId,
+        asked: Option<NavigationEpoch>,
+        raw: &str,
+    ) {
+        let (media, intents) = parse_drain(raw);
         let changed = self.views.get_mut(&id).is_some_and(|view| {
             view.media_grab.in_flight = false;
             let changed = view.media_grab.last_media != media;
@@ -531,18 +547,114 @@ impl super::EngineHost {
             }
             changed
         });
-        let still_ours = self.partitions.get(&id).is_some_and(|p| {
-            p.profile() == profile && !matches!(p, super::Partition::Ephemeral(_))
-        });
-        if still_ours && (changed || !intents.is_empty()) {
+        if changed && self.grabs_for(id, profile) {
             emit(MediaGrabObserved {
                 tab_id: id,
                 storage_profile: profile,
                 media,
-                intents,
+                intents: Vec::new(),
             });
         }
+        if let (false, Some(epoch)) = (intents.is_empty(), asked) {
+            self.prove_presses(id, profile, epoch, intents);
+        }
         self.schedule_media_grab_poll(id);
+    }
+
+    /// Whether `id` is still a tab of `profile`, and never a private one.
+    fn grabs_for(&self, id: ItemId, profile: ProfileId) -> bool {
+        self.partitions
+            .get(&id)
+            .is_some_and(|p| p.profile() == profile && !matches!(p, super::Partition::Ephemeral(_)))
+    }
+
+    /// The page a press in `id` was made on, as the browser knows it: the tab
+    /// is on screen, still shows the document that was asked, and shows no
+    /// site this Space blocked from downloading.
+    fn pressed_page(
+        &self,
+        id: ItemId,
+        profile: ProfileId,
+        epoch: NavigationEpoch,
+    ) -> Option<String> {
+        if self.hidden.contains(&id) || !self.grabs_for(id, profile) {
+            return None;
+        }
+        let (shown, page) = self.views.get(&id)?.navigation.committed_snapshot()?;
+        let blocked = self
+            .downloads
+            .as_ref()
+            .is_some_and(|downloads| downloads.site_blocked(profile, &page));
+        (shown == epoch && !blocked).then_some(page)
+    }
+
+    /// The page shares the script's world, so what it says of a press is no
+    /// proof of one: the browser is asked, out of the page's reach, whether
+    /// anyone has used this document at all.
+    fn prove_presses(
+        &mut self,
+        id: ItemId,
+        profile: ProfileId,
+        epoch: NavigationEpoch,
+        intents: Vec<MediaIntent>,
+    ) {
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let permit = view.event_permit.clone();
+        let navigation = view.navigation.clone();
+        use wry::WebViewExtWindows as _;
+        crate::platform::imp::evaluate_isolated(
+            &view.view.webview(),
+            crate::platform::imp::IsolatedScript {
+                world: "zephium-media-grabber",
+                source: WAS_USED.into(),
+                gesture: false,
+            },
+            std::rc::Rc::new(move || {
+                permit.active_token().is_some() && navigation.current_committed() == Some(epoch)
+            }),
+            move |used| {
+                if used == Some(Value::Bool(true)) {
+                    let _ = super::try_with(move |host| {
+                        host.take_presses(id, profile, epoch, intents);
+                    });
+                }
+            },
+        );
+    }
+
+    fn take_presses(
+        &mut self,
+        id: ItemId,
+        profile: ProfileId,
+        epoch: NavigationEpoch,
+        mut intents: Vec<MediaIntent>,
+    ) {
+        let Some(page) = self.pressed_page(id, profile, epoch) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        intents.retain(|intent| {
+            intent_admitted(&page, &intent.media) && self.press_gate.admits(id, intent, now)
+        });
+        if intents.is_empty() {
+            return;
+        }
+        for intent in &mut intents {
+            intent.page = Some(page.clone());
+        }
+        let media = self
+            .views
+            .get(&id)
+            .map(|view| view.media_grab.last_media.clone())
+            .unwrap_or_default();
+        emit(MediaGrabObserved {
+            tab_id: id,
+            storage_profile: profile,
+            media,
+            intents,
+        });
     }
 }
 
@@ -868,7 +980,8 @@ mod tests {
         // Results are assembled from primitives with captured methods, so a
         // page's Array or toJSON overrides cannot rewrite them.
         assert!(!script.contains("stringify({"));
-        assert!(script.contains("apply(arraySplice, intents"));
+        // Presses wait in a list no Array of the page's takes part in.
+        assert!(script.contains("pressed = { __proto__: null,"));
         // Styled through element.style only: a page's style-src cannot strip
         // it; feeds are followed by observation, not by events on the video.
         assert!(!script.contains("[\"style\"]"));
@@ -876,8 +989,6 @@ mod tests {
         assert!(script.contains("NativeMutationObserver"));
         // The page-address override is a test seam the browser never fills.
         assert!(script.contains("const PAGE_OVERRIDE = /*__ZEPHIUM_MG_PAGE__*/ null;"));
-        assert!(!SCRIPT_TEMPLATE
-            .replace("__ZEPHIUM_MG_KEY__", "k")
-            .contains("PAGE_OVERRIDE = {"));
+        assert!(!script.contains("PAGE_OVERRIDE = {"));
     }
 }

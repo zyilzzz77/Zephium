@@ -783,6 +783,19 @@ impl Handle {
         receiver
     }
 
+    pub fn window_context(&self) -> std::sync::mpsc::Receiver<Option<crate::WindowContext>> {
+        let (reply, receiver) = sync_channel(1);
+        if let Err(
+            TryPushError::Full(command)
+            | TryPushError::Sealed(command)
+            | TryPushError::Closed(command),
+        ) = self.queue.try_push(Command::ResolveWindowContext { reply })
+        {
+            finish_unprocessed_command(command, ShutdownOutcome::Unclean);
+        }
+        receiver
+    }
+
     pub fn web_extension_target(
         &self,
         tab: Option<zephium_core::ids::ItemId>,
@@ -1274,6 +1287,9 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
             let _ = reply.send(crate::AgentWorkProfileReadiness::Unavailable);
         }
         Command::ResolveSpaceStorage { reply, .. } => {
+            let _ = reply.try_send(None);
+        }
+        Command::ResolveWindowContext { reply } => {
             let _ = reply.try_send(None);
         }
         Command::ResolveWebExtensionTarget { reply, .. } => {

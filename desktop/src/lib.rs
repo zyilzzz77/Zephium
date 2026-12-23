@@ -73,6 +73,7 @@ mod blocker_bench;
 mod blocker_service;
 mod browser_credentials;
 mod browser_import;
+mod clipboard;
 mod content_fullscreen;
 mod data_export;
 mod default_browser;
@@ -126,6 +127,7 @@ mod relaunch;
 mod renderer_recovery;
 mod resource_close;
 mod search_providers;
+mod smooth_scroll;
 mod spaces;
 mod startup_alert;
 mod startup_recovery;
@@ -1110,6 +1112,7 @@ impl ShutdownCoordinator {
         drop(admission);
         // Running Prism downloads stop at a checkpoint and resume next time.
         prism_downloads::shutdown();
+        clipboard::shutdown();
     }
 
     fn try_startup_admission(&self, admit: impl FnOnce() -> bool) -> bool {
@@ -2275,6 +2278,13 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             autofill::autofill_form_entry_delete,
             autofill::autofill_form_entries_clear,
             autofill::autofill_never_save_remove,
+            clipboard::clipboard_list,
+            clipboard::clipboard_text,
+            clipboard::clipboard_use,
+            clipboard::clipboard_panel,
+            clipboard::clipboard_pin,
+            clipboard::clipboard_delete,
+            clipboard::clipboard_clear,
             prism_downloads::prism_picker_tab,
             prism_downloads::prism_downloads_list,
             prism_downloads::prism_download_start,
@@ -2323,6 +2333,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             browser_credentials::BrowserCredentialCapabilityChanged,
             autofill::AutofillPromptChanged,
             autofill::AutofillSuggestionsChanged,
+            clipboard::ClipboardChanged,
             prism_downloads::PrismJobChanged,
             prism_downloads::PrismToolsChanged,
             prism_downloads::PrismMediaDetected,
@@ -4366,6 +4377,7 @@ fn execute_command_or(
             | "settings.ai"
             | "settings.focus"
             | "settings.shortcuts"
+            | "settings.clipboard"
             | "settings.sites"
     ) {
         let section = id.replacen("settings.", "settings.section.", 1);
@@ -4447,7 +4459,13 @@ fn execute_command_or(
     // authoritative URL of the page it shows.
     if matches!(
         id,
-        "note.new" | "page.copyLink" | "find.show" | "find.next" | "find.previous" | "work.dictate"
+        "note.new"
+            | "page.copyLink"
+            | "find.show"
+            | "find.next"
+            | "find.previous"
+            | "work.dictate"
+            | "clipboard.show"
     ) {
         return if try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id) {
             accepted_ui_operation()
@@ -7757,6 +7775,7 @@ fn finish_browser_setup(
     let sink_slot = slot.clone();
     let sink_app = handle.clone();
     let terminal_failure_app = handle.clone();
+    smooth_scroll::load(|key| APP_STORE.get().and_then(|store| store.app_setting(key)));
     let engine = Arc::new(zephium_engine::install(
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         parent,
@@ -7847,6 +7866,8 @@ fn finish_browser_setup(
         .map_err(|_| std::io::Error::other("runtime engine callback slot already set"))?;
     autofill::attach_engine(&engine);
     prism_downloads::attach_engine(&engine);
+    #[cfg(target_os = "windows")]
+    clipboard::attach_engine(&engine);
     let operation_ledger = OperationLedger::default();
     app.manage(operation_ledger.clone());
     app.manage(TabMenuTarget::default());
@@ -8038,6 +8059,8 @@ fn finish_browser_setup(
                 .and_then(|rest| rest.split_once('='))
             {
                 page_assist::preference_changed(key, value);
+                smooth_scroll::preference_changed(&emit_handle, key, value);
+                clipboard::preference_changed(key, value);
                 if material::theme_changed(key, value) {
                     reinstall_native_materials(&emit_handle);
                 }
@@ -9096,6 +9119,7 @@ pub fn run() {
                 network::init(&store);
                 autofill::init(app.handle().clone());
                 prism_downloads::init(app.handle().clone(), &data_dir);
+                clipboard::init(app.handle().clone(), store.clone(), &data_dir);
                 let startup = startup_recovery::begin(&data_dir);
                 let recovery_needed = match &startup {
                     Ok(attempt) => attempt.requires_recovery(),

@@ -28,6 +28,7 @@ type Drained = {
     };
   }[];
 };
+type Installed = { drain: (token: string, show: boolean) => string };
 type Grabber = { drain: (show: boolean) => string };
 
 let counter = 0;
@@ -44,12 +45,14 @@ function install(href: string, { openShadow = false } = {}): Grabber {
   const key = `__zephium_mg_test_${counter}`;
   let source = inject("mediaGrabberRuntime")
     .replace("__ZEPHIUM_MG_KEY__", key)
+    .replace("__ZEPHIUM_MG_TOKEN__", key)
     .replace("/*__ZEPHIUM_MG_PAGE__*/ null", JSON.stringify(href))
     .replace("if (globalThis.top !== globalThis) return;", "");
   if (openShadow) source = source.replace('{ mode: "closed" }', '{ mode: "open" }');
   Function(source)();
-  const grabber = (globalThis as unknown as Record<string, Grabber | undefined>)[key];
-  if (!grabber) throw new Error("the grabber did not install");
+  const installed = (globalThis as unknown as Record<string, Installed | undefined>)[key];
+  if (!installed) throw new Error("the grabber did not install");
+  const grabber: Grabber = { drain: (show) => installed.drain(key, show) };
   live.push(grabber);
   return grabber;
 }
@@ -77,6 +80,12 @@ function mount(html: string | HTMLElement) {
 function pill() {
   const hosts = [...document.querySelectorAll<HTMLElement>("zephium-media-grabber")];
   return hosts.find((host) => host.hasAttribute("data-on")) ?? null;
+}
+
+/** Points at `target`, and gives the script its turn to look. */
+async function hover(target: Element) {
+  await userEvent.hover(target);
+  await new Promise((done) => setTimeout(done, 150));
 }
 
 function pillOffset(host: HTMLElement) {
@@ -153,6 +162,24 @@ test("offers a plain HTML5 video file directly", () => {
   });
 });
 
+test("a file on another site is named by the page that shows it", () => {
+  // Presses count only for the site the tab shows, so the file's own address
+  // would be refused; yt-dlp finds it from the page.
+  const page = "https://news.example/story?id=7";
+  for (const [file, named] of [
+    ["https://cdn.other.net/clip.mp4", page],
+    ["https://evilnews.example/clip.mp4", page],
+    ["https://media.news.example/clip.mp4", "https://media.news.example/clip.mp4"],
+    ["https://news.example/clip.mp4", "https://news.example/clip.mp4"],
+  ] as const) {
+    const grabber = install(page);
+    const holder = mount(video(640, 360, { src: file, preload: "none" }));
+    expect(drain(grabber).media.map((media) => media.url)).toEqual([named]);
+    grabber.drain(false);
+    holder.remove();
+  }
+});
+
 test("ignores videos smaller than 240×140", () => {
   const grabber = install("https://example.com/article");
   mount(video(200, 120, { src: "https://cdn.example.com/tiny.mp4", preload: "none" }));
@@ -166,7 +193,7 @@ test("a plain video gets one round icon, top-right, with no text", async () => {
   const player = video(640, 360);
   mount(player);
   drain(grabber);
-  await userEvent.hover(player);
+  await hover(player);
   const host = pill();
   expect(host).not.toBeNull();
   const box = host!.getBoundingClientRect();
@@ -185,7 +212,7 @@ test("keeps the floating icon hidden while the Space turns it off", async () => 
   const player = video(640, 360, { src: "https://cdn.example.com/clip.mp4" });
   mount(player);
   drain(grabber, false);
-  await userEvent.hover(player);
+  await hover(player);
   expect(pill()).toBeNull();
 });
 
@@ -195,18 +222,18 @@ test("a click downloads; Shift+click and a right click open the picker", async (
   const player = video(320, 180, { src: "https://cdn.example.com/clip.mp4" });
   mount(player);
   drain(grabber);
-  await userEvent.hover(player);
+  await hover(player);
   await userEvent.click(pill()!);
   let drained = drain(grabber);
   expect(drained.intents.map((intent) => intent.kind)).toEqual(["quick"]);
   expect(drained.intents[0]?.media.url).toBe("https://cdn.example.com/clip.mp4");
 
-  await userEvent.hover(player);
+  await hover(player);
   await userEvent.click(pill()!, { modifiers: ["Shift"] });
   drained = drain(grabber);
   expect(drained.intents.map((intent) => intent.kind)).toEqual(["picker"]);
 
-  await userEvent.hover(player);
+  await hover(player);
   await userEvent.click(pill()!, { button: "right" });
   drained = drain(grabber);
   expect(drained.intents.map((intent) => intent.kind)).toEqual(["picker"]);
@@ -217,7 +244,7 @@ test("a press the page forges never becomes an intent", async () => {
   const player = video(320, 180, { src: "https://cdn.example.com/clip.mp4" });
   mount(player);
   drain(grabber);
-  await userEvent.hover(player);
+  await hover(player);
   const host = pill()!;
   host.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
   host.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, composed: true }));
@@ -290,7 +317,7 @@ test("a YouTube watch page gets one icon right after Share and no floating pill"
   const inner = inlineButton()!.shadowRoot!.querySelector("button")!;
   expect(inner.title).toBe("Choose video or audio quality");
   expect(inner.getAttribute("aria-label")).toBe("Choose video or audio quality");
-  await userEvent.hover(holder.querySelector("video")!);
+  await hover(holder.querySelector("video")!);
   expect(pill()).toBeNull();
 
   await userEvent.click(inlineButton()!);
@@ -410,7 +437,7 @@ test("a TikTok For You video gets one round icon right below Comment", async () 
   const comment = bar.querySelector('[data-action="comment"]')!;
   expect(comment.nextElementSibling).toBe(inlineButton());
   expect(Math.round(inlineButton()!.getBoundingClientRect().height)).toBe(48);
-  await userEvent.hover(wrapper);
+  await hover(wrapper);
   expect(pill()).toBeNull();
   await userEvent.click(inlineButton()!);
   const { intents } = drain(grabber);
@@ -799,7 +826,7 @@ test("Spotify's player bar gets one icon among its right-hand controls", async (
   }
   await new Promise((resolve) => setTimeout(resolve, 500));
   expect(inner.title).toBe("Download audio");
-  await userEvent.hover(canvas);
+  await hover(canvas);
   expect(pill()).toBeNull();
 });
 

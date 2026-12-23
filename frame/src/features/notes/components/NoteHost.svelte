@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { noteSession } from "$domain/notes";
   import * as m from "$shared/i18n/messages";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   import NoteView from "./NoteView.svelte";
 
   /** One note by identity, for a host that shows a single note on its own. */
@@ -22,7 +23,7 @@
   });
 </script>
 
-<div class="note-host scrolls">
+<div class="note-host scrolls" use:smoothScroll>
   {#if session?.note}{#key session.note.version}<NoteView {session} density="page" />{/key}
   {:else if session?.openError}<p role="alert">{m.note_unavailable()}</p>{/if}
 </div>

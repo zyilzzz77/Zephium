@@ -466,6 +466,10 @@ pub(crate) fn install(
             blocker_sites: HashMap::new(),
             blocker_navigation: HashMap::new(),
             popup_sites: HashMap::new(),
+            #[cfg(target_os = "windows")]
+            press_gate: Default::default(),
+            #[cfg(target_os = "windows")]
+            players_allowed: HashSet::new(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             native_tab_download_ask: None,
             #[cfg(any(target_os = "macos", target_os = "windows"))]

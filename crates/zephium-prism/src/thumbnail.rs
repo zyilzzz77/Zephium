@@ -80,14 +80,22 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// A page names its thumbnails, and they are fetched without anyone asking:
+/// neither a redirect nor what the host's name resolves to may lead off the
+/// public web.
+fn request(url: &Url) -> DownloadRequest {
+    let mut request = DownloadRequest::new(url.clone(), std::env::temp_dir());
+    request.public_only = true;
+    request
+}
+
 impl PrismManager {
     /// Fetches a thumbnail through the Space's proxy, never with its
     /// cookies; `None` for anything that is not a small image.
     pub async fn fetch_thumbnail(&self, profile: ProfileId, raw: &str) -> Option<String> {
         let url = thumbnail_url(raw)?;
-        let mut request = DownloadRequest::new(url.clone(), std::env::temp_dir());
+        let mut request = request(&url);
         request.proxy = Some((self.inner.proxy)(profile).engine_config_for(&url));
-        request.cookies = None;
         let config = EngineConfig {
             user_agent: format!("Zephium/{}", env!("CARGO_PKG_VERSION")),
             ..EngineConfig::default()
@@ -95,8 +103,6 @@ impl PrismManager {
         let file = prism_engine::fetch_small_file(&config, &request, MAX_THUMBNAIL_BYTES)
             .await
             .ok()?;
-        // A redirect may not lead somewhere a first request could not go.
-        thumbnail_url(file.final_url.as_str())?;
         data_url(file.mime.as_deref(), &file.bytes)
     }
 }
@@ -120,6 +126,13 @@ mod tests {
         assert!(thumbnail_url("https://[::1]/a.jpg").is_none());
         assert!(thumbnail_url("file:///C:/a.jpg").is_none());
         assert!(thumbnail_url("data:image/png;base64,AAAA").is_none());
+    }
+
+    #[test]
+    fn a_thumbnail_is_held_to_the_public_web_and_carries_no_cookies() {
+        let request = request(&thumbnail_url("https://i.ytimg.com/vi/x/a.jpg").unwrap());
+        assert!(request.public_only);
+        assert_eq!((request.cookies, request.referer), (None, None));
     }
 
     #[test]

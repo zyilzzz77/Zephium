@@ -79,6 +79,7 @@ fn isolated_identity(identifier: &str) -> Option<&str> {
     }
 }
 
+pub mod content_key;
 /// Windows DPAPI encryption at rest for browser-owned secrets.
 pub mod dpapi;
 

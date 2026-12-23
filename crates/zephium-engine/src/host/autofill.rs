@@ -172,7 +172,8 @@ pub(crate) fn parse_fill_result(raw: &str) -> AutofillFillOutcome {
 
 /// The exact `ExecuteScript` expression for one fill: the page script's
 /// `fill()` called with the JSON payload. It evaluates to the JSON-encoded
-/// string outcome that `parse_fill_result` reads.
+/// string outcome that `parse_fill_result` reads. A page can put its own
+/// object behind the name `globalThis`, and never behind `window`.
 #[cfg(target_os = "windows")]
 pub(super) fn fill_script(nonce: &str, payload: &AutofillFillPayload) -> Zeroizing<String> {
     let payload_json = match payload {
@@ -208,7 +209,7 @@ pub(super) fn fill_script(nonce: &str, payload: &AutofillFillPayload) -> Zeroizi
     };
     let payload_text = Zeroizing::new(payload_json.to_string());
     Zeroizing::new(format!(
-        "globalThis[{nonce:?}]?.fill({})",
+        "window[{nonce:?}]?.fill({})",
         payload_text.as_str()
     ))
 }
@@ -637,27 +638,25 @@ impl EngineHost {
         view.autofill.last_epoch = Some(epoch_num);
         view.autofill.in_flight = true;
 
-        let script = format!("globalThis[{nonce:?}]?.drain() ?? \"[]\"");
+        let script = format!("window[{nonce:?}]?.drain() ?? \"[]\"");
         let viewport = Viewport {
             origin: view.autofill.viewport_origin,
             zoom: view.applied_zoom.get(),
         };
-        let eval_result = view
-            .view
-            .evaluate_script_with_callback(&script, move |raw| {
-                let committed_url = committed_url.clone();
-                let _ = super::try_with(move |host| {
-                    host.handle_autofill_drain(
-                        id,
-                        storage_profile,
-                        committed_url,
-                        epoch_num,
-                        viewport,
-                        &raw,
-                    );
-                });
+        let asked = view.evaluate_passively(&script, move |raw| {
+            let committed_url = committed_url.clone();
+            let _ = super::try_with(move |host| {
+                host.handle_autofill_drain(
+                    id,
+                    storage_profile,
+                    committed_url,
+                    epoch_num,
+                    viewport,
+                    &raw,
+                );
             });
-        if eval_result.is_err() {
+        });
+        if !asked {
             if let Some(view) = self.views.get_mut(&id) {
                 view.autofill.in_flight = false;
             }

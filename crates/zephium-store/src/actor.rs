@@ -502,6 +502,7 @@ enum Cmd {
     ),
     Autofill(ProfileId, AutofillStoreCall, Sender<AutofillStoreReply>),
     Prism(ProfileId, PrismStoreCall, Sender<PrismStoreReply>),
+    Clipboard(ClipboardStoreCall, Sender<ClipboardStoreReply>),
     AppendAgentAudit(
         AgentAuditDelivery,
         AgentAuditDeliveryPermit,
@@ -535,6 +536,68 @@ pub enum PrismStoreReply {
     Settings(Option<String>),
     Bool(bool),
     Count(usize),
+    Failed,
+}
+
+/// Typed requests sent to the SQLite actor for the clipboard history.
+#[derive(Debug)]
+pub enum ClipboardStoreCall {
+    Insert(Box<crate::hub::clipboard::ClipboardInsert>),
+    List(crate::hub::clipboard::ClipboardQuery),
+    Get {
+        id: String,
+    },
+    Touch {
+        id: String,
+        at: i64,
+    },
+    Pin {
+        id: String,
+        pinned: bool,
+    },
+    Delete {
+        id: String,
+    },
+    Clear {
+        pinned_too: bool,
+    },
+    /// Forgets the entries without a pin last used before this moment.
+    Expire {
+        before: i64,
+    },
+    /// Every picture file an entry names.
+    Files,
+    /// Forgets the entries whose picture is one of these.
+    ForgetFiles(Vec<String>),
+    /// The next entries with their whole texts.
+    Scan(crate::hub::clipboard::ClipboardScan),
+    /// The first entry after this id that is still to be sealed.
+    Unsealed {
+        after: String,
+    },
+    Seal(Box<crate::hub::clipboard::ClipboardSealed>),
+    /// The sealed key, if there is one.
+    Key,
+    /// Keeps a new key; false when there is one already.
+    KeepKey(Vec<u8>),
+    /// Forgets every entry and the key.
+    Reset,
+    /// Empties the write-ahead log of what was replaced.
+    Settle,
+}
+
+/// Typed replies from the SQLite actor for the clipboard history.
+#[derive(Debug)]
+pub enum ClipboardStoreReply {
+    Page(crate::hub::clipboard::ClipboardPage),
+    Entry(Option<Box<crate::hub::clipboard::ClipboardRecord>>),
+    Bool(bool),
+    Entries(Vec<crate::hub::clipboard::ClipboardRecord>),
+    Key(Option<Vec<u8>>),
+    /// The call was carried out; these files belong to no entry any more.
+    Removed(Vec<String>),
+    Files(Vec<String>),
+    Refused,
     Failed,
 }
 
@@ -722,6 +785,28 @@ impl SqliteStore {
         }
         rx.recv_timeout(STORE_RPC_TIMEOUT)
             .unwrap_or(PrismStoreReply::Failed)
+    }
+
+    /// Runs one clipboard history call.
+    pub fn clipboard_call(&self, call: ClipboardStoreCall) -> ClipboardStoreReply {
+        let is_read = matches!(
+            call,
+            ClipboardStoreCall::List(_)
+                | ClipboardStoreCall::Get { .. }
+                | ClipboardStoreCall::Files
+                | ClipboardStoreCall::Scan(_)
+                | ClipboardStoreCall::Unsealed { .. }
+                | ClipboardStoreCall::Key
+        );
+        if !is_read && !self.admits_writes() {
+            return ClipboardStoreReply::Failed;
+        }
+        let (tx, rx) = mpsc::channel();
+        if self.tx.try_send(Cmd::Clipboard(call, tx)).is_err() {
+            return ClipboardStoreReply::Failed;
+        }
+        rx.recv_timeout(STORE_RPC_TIMEOUT)
+            .unwrap_or(ClipboardStoreReply::Failed)
     }
 
     fn admits_writes(&self) -> bool {
@@ -2706,6 +2791,65 @@ fn actor(
                     .save_network_config(scope, config.as_ref())
                     .unwrap_or(false);
                 let _ = reply.send(ok);
+            }
+            Some(Cmd::Clipboard(call, reply)) => {
+                let result = match call {
+                    ClipboardStoreCall::Insert(entry) => {
+                        hub.clipboard_insert(&entry).map(|removed| {
+                            removed
+                                .map_or(ClipboardStoreReply::Refused, ClipboardStoreReply::Removed)
+                        })
+                    }
+                    ClipboardStoreCall::List(query) => {
+                        hub.clipboard_list(&query).map(ClipboardStoreReply::Page)
+                    }
+                    ClipboardStoreCall::Get { id } => hub
+                        .clipboard_get(&id)
+                        .map(|entry| ClipboardStoreReply::Entry(entry.map(Box::new))),
+                    ClipboardStoreCall::Touch { id, at } => {
+                        hub.clipboard_touch(&id, at).map(ClipboardStoreReply::Bool)
+                    }
+                    ClipboardStoreCall::Pin { id, pinned } => hub
+                        .clipboard_pin(&id, pinned)
+                        .map(ClipboardStoreReply::Bool),
+                    ClipboardStoreCall::Delete { id } => {
+                        hub.clipboard_delete(&id).map(ClipboardStoreReply::Removed)
+                    }
+                    ClipboardStoreCall::Clear { pinned_too } => hub
+                        .clipboard_clear(pinned_too)
+                        .map(ClipboardStoreReply::Removed),
+                    ClipboardStoreCall::Expire { before } => hub
+                        .clipboard_expire(before)
+                        .map(ClipboardStoreReply::Removed),
+                    ClipboardStoreCall::Files => {
+                        hub.clipboard_files().map(ClipboardStoreReply::Files)
+                    }
+                    ClipboardStoreCall::ForgetFiles(files) => hub
+                        .clipboard_forget_files(&files)
+                        .map(ClipboardStoreReply::Removed),
+                    ClipboardStoreCall::Scan(step) => {
+                        hub.clipboard_scan(&step).map(ClipboardStoreReply::Entries)
+                    }
+                    ClipboardStoreCall::Unsealed { after } => hub
+                        .clipboard_unsealed(&after)
+                        .map(|entry| ClipboardStoreReply::Entry(entry.map(Box::new))),
+                    ClipboardStoreCall::Seal(entry) => hub.clipboard_seal(&entry).map(|released| {
+                        released.map_or(ClipboardStoreReply::Refused, ClipboardStoreReply::Removed)
+                    }),
+                    ClipboardStoreCall::Key => hub.clipboard_key().map(ClipboardStoreReply::Key),
+                    ClipboardStoreCall::KeepKey(kept) => {
+                        hub.clipboard_keep_key(&kept).map(ClipboardStoreReply::Bool)
+                    }
+                    ClipboardStoreCall::Reset => {
+                        hub.clipboard_reset().map(ClipboardStoreReply::Removed)
+                    }
+                    ClipboardStoreCall::Settle => {
+                        hub.clipboard_settle();
+                        Ok(ClipboardStoreReply::Bool(true))
+                    }
+                };
+                // The error can quote neither a value nor a copied text.
+                let _ = reply.send(result.unwrap_or(ClipboardStoreReply::Failed));
             }
             Some(Cmd::Prism(storage_profile, call, reply)) => {
                 let out = match call {

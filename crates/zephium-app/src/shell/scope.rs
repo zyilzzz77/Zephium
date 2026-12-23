@@ -62,6 +62,38 @@ impl Shell {
         })
     }
 
+    /// What the focused window shows, naming a page only when it is certain
+    /// to be a regular one.
+    pub(super) fn window_context(&self) -> Option<crate::WindowContext> {
+        let window = self.windows.focused()?;
+        let own_page = self.active_browser_page();
+        let private_shown = self.private_shown() || self.incognito_profile(window.profile);
+        let tab = window
+            .active
+            .filter(|id| own_page.is_none() && self.item_in_focused_scope(*id));
+        let page = tab.filter(|_| !private_shown).and_then(|id| {
+            let state = self.items.tab(id)?;
+            if state.content != zephium_core::item::TabContent::Web {
+                return None;
+            }
+            let storage_profile = self.storage_profile_of_item(id)?;
+            (!self.storage_profile_incognito(storage_profile)).then_some(())?;
+            Some(crate::WindowPage {
+                storage_profile,
+                url: state.url.as_ref()?.to_string(),
+                title: state.title.clone(),
+            })
+        });
+        Some(crate::WindowContext {
+            private_open: self.private.is_some() || private_shown,
+            private_shown,
+            private_recent: private_shown || self.private_just_left(),
+            tab,
+            page,
+            own_page: own_page.and_then(|page| page.command_id().strip_prefix("browser.")),
+        })
+    }
+
     /// Authorizes a frontend call naming the user-facing focused profile and
     /// resolves the focused Space's isolated storage identity for its data.
     pub(super) fn focused_storage_for_profile(&self, expected: ProfileId) -> Option<ProfileId> {

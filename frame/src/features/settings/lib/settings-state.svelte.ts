@@ -35,6 +35,7 @@ const PAGES = [
   "network",
   "autofill",
   "downloads",
+  "clipboard",
   "focus",
   "performance",
   "profiles",

@@ -789,6 +789,33 @@ export const commands = {
 	autofillFormEntryDelete: (id: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_form_entry_delete", { id, spaceId }),
 	autofillFormEntriesClear: (spaceId: string | null) => __TAURI_INVOKE<number>("autofill_form_entries_clear", { spaceId }),
 	autofillNeverSaveRemove: (origin: string, category: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_never_save_remove", { origin, category, spaceId }),
+	/**  Lists entries, the last used first. None when there is no history here. */
+	clipboardList: (kind: ClipboardKind, from: ClipboardFrom, query: string, offset: number, limit: number) => __TAURI_INVOKE<{
+	items: ClipboardItem[],
+	matching: number,
+	total: number,
+	/**
+	 *  There are entries, sealed for another Windows account: only clearing
+	 *  them starts the history again.
+	 */
+	locked: boolean,
+} | null>("clipboard_list", { kind, from, query, offset, limit }),
+	/**  The whole text of an entry. */
+	clipboardText: (id: string) => __TAURI_INVOKE<string | null>("clipboard_text", { id }),
+	/**
+	 *  Puts an entry back on the clipboard and, when asked, pastes it into the
+	 *  page in front.
+	 */
+	clipboardUse: (id: string, paste: boolean) => __TAURI_INVOKE<ClipboardUse>("clipboard_use", { id, paste }),
+	/**
+	 *  The quick panel opened, and takes the keyboard from the page; or it closed
+	 *  without a choice, and the page has it back where its caret was.
+	 */
+	clipboardPanel: (open: boolean) => __TAURI_INVOKE<boolean>("clipboard_panel", { open }),
+	clipboardPin: (id: string, pinned: boolean) => __TAURI_INVOKE<boolean>("clipboard_pin", { id, pinned }),
+	clipboardDelete: (id: string) => __TAURI_INVOKE<boolean>("clipboard_delete", { id }),
+	/**  Forgets every entry, or every one without a pin. */
+	clipboardClear: (pinnedToo: boolean) => __TAURI_INVOKE<boolean>("clipboard_clear", { pinnedToo }),
 	/**
 	 *  Tells the shell which tab the Quality Picker is open for, or none. That
 	 *  tab stays loaded: starting the download reads its Space's cookies through
@@ -919,6 +946,7 @@ export const events = {
 	autofillSuggestionsChanged: makeEvent<AutofillSuggestionsChanged>("autofill-suggestions-changed"),
 	blockerStatusChanged: makeEvent<BlockerStatusChanged>("blocker-status-changed"),
 	browserCredentialCapabilityChanged: makeEvent<BrowserCredentialCapabilityChanged>("browser-credential-capability-changed"),
+	clipboardChanged: makeEvent<ClipboardChanged>("clipboard-changed"),
 	downloadsChanged: makeEvent<DownloadsChanged>("downloads-changed"),
 	extensionActionFailed: makeEvent<ExtensionActionFailed>("extension-action-failed"),
 	extensionActionShortcut: makeEvent<ExtensionActionShortcut>("extension-action-shortcut"),
@@ -1666,6 +1694,59 @@ export type ChangedNote = {
 	id: string,
 	revision: string | null,
 };
+
+/**  The history or its settings changed; whoever shows it asks again. */
+export type ClipboardChanged = Record<string, never>;
+
+export type ClipboardFrom = "all" | "zephium" | "windows";
+
+export type ClipboardItem = {
+	id: string,
+	/**
+	 *  A preview of copied text; `clipboard_text` has all of it. None for a
+	 *  picture, and for a text that can no longer be read.
+	 */
+	text: string | null,
+	/**  The picture and its thumbnail, as files of the media protocol. */
+	image: string | null,
+	thumbnail: string | null,
+	width: number | null,
+	height: number | null,
+	chars: number | null,
+	lines: number | null,
+	bytes: number,
+	/**  None when sources were not recorded. */
+	source: ClipboardSourceKind | null,
+	app: string | null,
+	site_host: string | null,
+	site_title: string | null,
+	pinned: boolean,
+	/**  Unix seconds, which every number of the interface holds exactly. */
+	copied_at: number,
+	/**  When it was last used again, if it ever was. */
+	used_at: number | null,
+};
+
+export type ClipboardKind = "all" | "text" | "image" | "pinned";
+
+export type ClipboardList = {
+	items: ClipboardItem[],
+	matching: number,
+	total: number,
+	/**
+	 *  There are entries, sealed for another Windows account: only clearing
+	 *  them starts the history again.
+	 */
+	locked: boolean,
+};
+
+export type ClipboardSourceKind = "zephium" | "windows" | "unknown";
+
+export type ClipboardUse =
+/**  The page in front took it. */
+"pasted" |
+/**  It is on the clipboard, for the person to paste. */
+"copied" | "failed";
 
 /**  A closed tab that can be reopened. */
 export type ClosedTabView = {

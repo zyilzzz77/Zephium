@@ -12,6 +12,7 @@ pub mod autofill;
 mod blocker;
 mod bookmarks;
 mod chats;
+pub mod clipboard;
 mod compatibility;
 mod deletion;
 mod download_sites;

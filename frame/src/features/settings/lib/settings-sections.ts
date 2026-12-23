@@ -1,5 +1,6 @@
 import * as m from "$shared/i18n/messages";
 import { preferences } from "$domain/preferences";
+import { IS_WINDOWS } from "$shared/platform";
 import {
   PuzzleIcon,
   Settings01Icon,
@@ -24,6 +25,7 @@ import {
   Bookmark02Icon,
   Key01Icon,
   Download04Icon,
+  ClipboardIcon,
 } from "@hugeicons/core-free-icons";
 /** Navigation order: groups in `groups` order, sections within a group as
  *  listed here. Ids are deep-link targets, so a rename changes titles only. */
@@ -97,6 +99,13 @@ const allSections = [
     title: m.section_downloads,
     description: m.section_downloads_description,
     icon: Download04Icon,
+  },
+  {
+    id: "clipboard",
+    group: "browser",
+    title: m.clipboard_title,
+    description: m.section_clipboard_description,
+    icon: ClipboardIcon,
   },
   {
     id: "focus",
@@ -200,8 +209,9 @@ const previewSections = new Set<SettingsSection>();
 export const sections = allSections.filter(
   (section) => showPreviews || !previewSections.has(section.id),
 );
-/** Pages that leave with their feature's switch. */
+/** Pages that leave with their feature's switch, or that a platform lacks. */
 const featureSections: Partial<Record<SettingsSection, () => boolean>> = {
+  clipboard: () => IS_WINDOWS,
   work: () => preferences.enabled("work"),
   focus: () => preferences.enabled("time"),
   ai: preferences.aiEnabled,

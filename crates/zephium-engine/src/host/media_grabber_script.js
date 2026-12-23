@@ -7,19 +7,26 @@
 // two settings (image searches, any other page). On Spotify the icon only names songs (the one playing,
 // or a playlist's rows) as the page prints them; nothing there reads or
 // offers the site's own audio. A left click downloads with the Space's default; Shift+
-// click or a right click opens the Quality Picker. The page never sees the
-// buttons (closed shadow roots), cannot forge a press (trusted events only),
-// and reaches only `drain()` under an unguessable key. The host polls
-// `drain(show, searchImages, webImages)` for the visible tab; the result is
-// untrusted.
+// click or a right click opens the Quality Picker. The host polls
+// `drain(token, show, searchImages, webImages)` for the visible tab; the result
+// is untrusted, and the host checks and rations every press again.
+//
+// The page shares this world. It can find `drain()` by its key but not the
+// token it answers to. What stands between it and a press: the button sits in
+// a closed shadow root and is only ever touched with methods taken before any
+// page script ran, so no hook of the page's is handed it; a press is a trusted
+// event on a button that still looks and sits as drawn; and presses wait in a
+// list no method or prototype of the page's takes part in.
 //
 // Feeds (TikTok For You, Instagram feed and Reels, YouTube Shorts) recycle
 // their items, so nothing here waits for an event on the media itself: a
 // mutation observer, scroll and resize, SPA navigation and the host's poll
-// all re-anchor the buttons, at most one per action bar.
+// all re-anchor the buttons, at most one per action bar. However busy the page
+// is, its rows are read a few times a second, and never while it is hidden.
 (function () {
   "use strict";
   const KEY = "__ZEPHIUM_MG_KEY__";
+  const TOKEN = "__ZEPHIUM_MG_TOKEN__";
   if (Object.prototype.hasOwnProperty.call(globalThis, KEY)) return;
   if (globalThis.top !== globalThis) return;
 
@@ -36,8 +43,30 @@
   const elementQs = Element.prototype.querySelector;
   const closest = Element.prototype.closest;
   const getAttribute = Element.prototype.getAttribute;
+  const setAttribute = Element.prototype.setAttribute;
   const addListener = EventTarget.prototype.addEventListener;
   const createElement = Document.prototype.createElement;
+  const createElementNS = Document.prototype.createElementNS;
+  const createDocument = DOMImplementation.prototype.createHTMLDocument;
+  const appendChild = Node.prototype.appendChild;
+  const rootOf = Node.prototype.getRootNode;
+  const stopPropagation = Event.prototype.stopPropagation;
+  const preventDefault = Event.prototype.preventDefault;
+  const setProperty = CSSStyleDeclaration.prototype.setProperty;
+  const getProperty = CSSStyleDeclaration.prototype.getPropertyValue;
+  const hasOwn = Object.prototype.hasOwnProperty;
+  const getter = (proto, name) =>
+    Object.getOwnPropertyDescriptor(proto, name).get;
+  const styleOf = getter(HTMLElement.prototype, "style");
+  const svgStyleOf = getter(SVGElement.prototype, "style");
+  const shiftKeyOf = getter(MouseEvent.prototype, "shiftKey");
+  const parentOf = getter(Node.prototype, "parentNode");
+  const kindOf = getter(Node.prototype, "nodeType");
+  const shadowHostOf = getter(ShadowRoot.prototype, "host");
+  const widthOf = getter(DOMRectReadOnly.prototype, "width");
+  const heightOf = getter(DOMRectReadOnly.prototype, "height");
+  const hiddenOf = getter(Document.prototype, "hidden");
+  const implementationOf = getter(Document.prototype, "implementation");
   const attachShadow = Element.prototype.attachShadow;
   const insertAfter = Element.prototype.after;
   const removeNode = Element.prototype.remove;
@@ -45,12 +74,25 @@
   const computedStyle = globalThis.getComputedStyle.bind(globalThis);
   const NativeURL = globalThis.URL;
   const NativeMutationObserver = globalThis.MutationObserver;
+  const NativeNumber = globalThis.Number;
   const raf = globalThis.requestAnimationFrame.bind(globalThis);
+  const later = globalThis.setTimeout.bind(globalThis);
+  const cancel = globalThis.clearTimeout.bind(globalThis);
+  const clock = performance.now.bind(performance);
   const arrayPush = Array.prototype.push;
-  const arraySplice = Array.prototype.splice;
   // Tests stand a page address in here; the browser always leaves it null.
   const PAGE_OVERRIDE = /*__ZEPHIUM_MG_PAGE__*/ null;
-  const here = () => new NativeURL(PAGE_OVERRIDE || location.href);
+  let hereHref = null;
+  let hereUrl = null;
+  // The page's address, parsed once for as long as it stays the same.
+  function here() {
+    const href = PAGE_OVERRIDE || location.href;
+    if (href !== hereHref) {
+      hereUrl = new NativeURL(href);
+      hereHref = href;
+    }
+    return hereUrl;
+  }
 
   const MIN_W = 240;
   const MIN_H = 140;
@@ -61,6 +103,14 @@
   const MAX_TRACKS = 50;
   const FEEDBACK_MS = 2500;
   const INSET = 12;
+  // Least time between two readings of the page's action rows, and between two
+  // looks for the media in use.
+  const ROWS_MS = 250;
+  const PICK_MS = 80;
+  // A press counts on a button at most this many times its size and at least
+  // this visible: the page owns the element around it.
+  const MOST_GROWTH = 3;
+  const LEAST_OPACITY = 0.15;
 
   let show = false;
   let searchImages = false;
@@ -74,8 +124,10 @@
   let pointer = null;
   let playing = null;
   let playingUntil = 0;
-  let frame = 0;
-  const intents = [];
+  // Presses the host has not heard of, newest first, linked by hand: a method
+  // of Array asks the page's Array what to make of its result.
+  let pressed = null;
+  let presses = 0;
   // Buttons placed beside a site's own actions, each keyed by the unit it
   // follows, and the display each takes while shown.
   const owned = new Set();
@@ -355,6 +407,16 @@
     return null;
   }
 
+  // As the browser judges a press: the same host, or one a part of the other.
+  function onThisSite(address) {
+    const bare = (host) => host.toLowerCase().replace(/^(www|m)\./, "");
+    const own = bare(here().hostname);
+    const other = bare(new NativeURL(address).hostname);
+    return (
+      own === other || own.endsWith(`.${other}`) || other.endsWith(`.${own}`)
+    );
+  }
+
   function pageUrlFor(video) {
     switch (site()) {
       case "youtube":
@@ -377,9 +439,10 @@
       }
       default: {
         const src = video.currentSrc || video.src;
-        // A plain file can be fetched directly; a stream needs the page.
+        // A plain file can be fetched directly; a stream needs the page, and
+        // so does a file of another site, which the browser would refuse.
         const direct = src && !src.startsWith("blob:") ? absolute(src) : null;
-        return direct || absolute(here().href);
+        return direct && onThisSite(direct) ? direct : absolute(here().href);
       }
     }
   }
@@ -653,9 +716,20 @@
     ? globalThis.matchMedia("(prefers-reduced-motion: reduce)")
     : null;
 
-  function css(el, styles) {
+  function styled(style, styles) {
     for (const name in styles)
-      el.style.setProperty(name, styles[name], "important");
+      if (apply(hasOwn, styles, [name]))
+        apply(setProperty, style, [name, styles[name], "important"]);
+  }
+
+  function css(el, styles) {
+    styled(apply(styleOf, el, []), styles);
+  }
+
+  // `names` is attribute, value, attribute, value.
+  function attributes(el, names) {
+    for (let i = 0; i < names.length; i += 2)
+      apply(setAttribute, el, [names[i], names[i + 1]]);
   }
 
   const DOWNLOAD_ICON = "M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19.5h14";
@@ -665,26 +739,58 @@
   const PICKER_TITLE = "Choose video or audio quality";
   const FOCUS_RING = "0 0 0 2px #8ab4ff";
 
+  // The glyph, and what draws another one in its place.
   function icon(path, size) {
     const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("aria-hidden", "true");
-    css(svg, { width: `${size}px`, height: `${size}px`, flex: "none" });
-    const p = document.createElementNS(ns, "path");
-    p.setAttribute("d", path);
-    p.setAttribute("fill", "none");
-    p.setAttribute("stroke", "currentColor");
-    p.setAttribute("stroke-width", "2");
-    p.setAttribute("stroke-linecap", "round");
-    p.setAttribute("stroke-linejoin", "round");
-    svg.append(p);
-    return svg;
+    const svg = apply(createElementNS, document, [ns, "svg"]);
+    attributes(svg, ["viewBox", "0 0 24 24", "aria-hidden", "true"]);
+    styled(apply(svgStyleOf, svg, []), {
+      width: `${size}px`,
+      height: `${size}px`,
+      flex: "none",
+    });
+    const line = apply(createElementNS, document, [ns, "path"]);
+    attributes(line, [
+      "d",
+      path,
+      "fill",
+      "none",
+      "stroke",
+      "currentColor",
+      "stroke-width",
+      "2",
+      "stroke-linecap",
+      "round",
+      "stroke-linejoin",
+      "round",
+    ]);
+    apply(appendChild, svg, [line]);
+    return { svg, draw: (next) => apply(setAttribute, line, ["d", next]) };
   }
 
-  function setIcon(svg, path) {
-    const p = svg.firstChild;
-    if (p) p.setAttribute("d", path);
+  // Whether the button is where it was put, about its own size, and seen.
+  function asDrawn(own, root, b, size) {
+    if (apply(rootOf, b, []) !== root) return false;
+    const r = apply(getRect, b, []);
+    const most = size * MOST_GROWTH;
+    if (apply(widthOf, r, []) > most || apply(heightOf, r, []) > most)
+      return false;
+    let seen = 1;
+    let node = own;
+    while (node && node !== document) {
+      const kind = apply(kindOf, node, []);
+      if (kind === Node.ELEMENT_NODE)
+        seen *= NativeNumber(
+          apply(getProperty, computedStyle(node), ["opacity"]) || 1,
+        );
+      // A row can sit in the site's own shadow root.
+      node =
+        apply(parentOf, node, []) ||
+        (kind === Node.DOCUMENT_FRAGMENT_NODE
+          ? apply(shadowHostOf, node, [])
+          : null);
+    }
+    return seen >= LEAST_OPACITY;
   }
 
   // A page colour worth borrowing: anything but fully transparent.
@@ -703,7 +809,12 @@
   // shape: size, radius, colours, and how the host element sits in its row.
   // `media()` names what a press saves, read at the moment of the press.
   function downloadButton(look, media) {
-    const own = apply(createElement, document, [look.tag]);
+    // Made in a document of its own: a page can define this tag as an element
+    // of its own, and one of its making would be handed what is inside.
+    const apart = apply(createDocument, apply(implementationOf, document, []), [
+      "",
+    ]);
+    const own = apply(createElement, apart, [look.tag]);
     displayOf.set(own, look.display);
     css(own, {
       all: "initial",
@@ -721,12 +832,18 @@
     const restTitle =
       look.title || (defaultKind === "picker" ? PICKER_TITLE : QUICK_TITLE);
     const b = apply(createElement, document, ["button"]);
-    b.type = "button";
-    b.title = restTitle;
-    b.setAttribute(
+    let title = restTitle;
+    const entitle = (next) => {
+      title = next;
+      apply(setAttribute, b, ["title", next]);
+    };
+    entitle(restTitle);
+    attributes(b, [
+      "type",
+      "button",
       "aria-label",
       look.ariaLabel || (defaultKind === "picker" ? PICKER_TITLE : "Download"),
-    );
+    ]);
     const rest = look.background || "transparent";
     css(b, {
       all: "unset",
@@ -746,8 +863,8 @@
       "box-sizing": "border-box",
       transition: REDUCED && REDUCED.matches ? "none" : "background 120ms ease",
     });
-    const svg = icon(DOWNLOAD_ICON, look.icon);
-    b.append(svg);
+    const { svg, draw } = icon(DOWNLOAD_ICON, look.icon);
+    apply(appendChild, b, [svg]);
     // A post that shows only some of its items says so before the press.
     const idleTitle = () => {
       const found = image ? null : media();
@@ -760,7 +877,7 @@
       "pointerenter",
       () => {
         css(b, { background: look.hover, color: look.hoverColor || "inherit" });
-        if (b.title === restTitle) b.title = idleTitle();
+        if (title === restTitle) entitle(idleTitle());
       },
     ]);
     apply(addListener, b, [
@@ -777,51 +894,52 @@
     ]);
     let busy = 0;
     let done = 0;
-    const fire = (pressed) => {
-      const kind = image ? "image" : pressed;
+    const fire = (asked) => {
+      if (presses >= MAX_INTENTS || !asDrawn(own, root, b, look.size)) return;
+      const kind = image ? "image" : asked;
       const found = media();
-      if (!found || intents.length >= MAX_INTENTS) return;
-      apply(arrayPush, intents, [{ kind, media: found }]);
-      clearTimeout(busy);
-      clearTimeout(done);
+      if (!found) return;
+      pressed = { __proto__: null, kind, media: found, before: pressed };
+      presses += 1;
+      cancel(busy);
+      cancel(done);
       if (kind === "picker") {
-        setIcon(svg, DOWNLOAD_ICON);
-        b.title = restTitle;
+        draw(DOWNLOAD_ICON);
+        entitle(restTitle);
         return;
       }
       if (found.blocked && !itemsOf(found)) {
         // The host says why; nothing starts, so nothing may look started.
-        b.title = "Can't be saved from here";
-        done = setTimeout(() => {
-          b.title = restTitle;
-        }, FEEDBACK_MS);
+        entitle("Can't be saved from here");
+        done = later(() => entitle(restTitle), FEEDBACK_MS);
         return;
       }
-      setIcon(svg, BUSY_ICON);
-      b.title = "Starting\u2026";
-      busy = setTimeout(() => {
-        setIcon(svg, DONE_ICON);
-        b.title = "Downloading";
+      draw(BUSY_ICON);
+      entitle("Starting\u2026");
+      busy = later(() => {
+        draw(DONE_ICON);
+        entitle("Downloading");
       }, 450);
-      done = setTimeout(() => {
-        setIcon(svg, DOWNLOAD_ICON);
-        b.title = restTitle;
+      done = later(() => {
+        draw(DOWNLOAD_ICON);
+        entitle(restTitle);
       }, FEEDBACK_MS);
     };
+    const hush = (event) => apply(stopPropagation, event, []);
     apply(addListener, b, [
       "click",
       (event) => {
-        event.stopPropagation();
-        event.preventDefault();
+        hush(event);
+        apply(preventDefault, event, []);
         if (!event.isTrusted) return;
-        fire(event.shiftKey ? "picker" : defaultKind);
+        fire(apply(shiftKeyOf, event, []) ? "picker" : defaultKind);
       },
     ]);
     apply(addListener, b, [
       "contextmenu",
       (event) => {
-        event.stopPropagation();
-        event.preventDefault();
+        hush(event);
+        apply(preventDefault, event, []);
         if (!event.isTrusted) return;
         fire("picker");
       },
@@ -833,9 +951,9 @@
       "dblclick",
       "touchstart",
     ]) {
-      apply(addListener, b, [type, (e) => e.stopPropagation()]);
+      apply(addListener, b, [type, hush]);
     }
-    root.append(b);
+    apply(appendChild, root, [b]);
     return own;
   }
 
@@ -857,15 +975,34 @@
     return null;
   }
 
+  // Rows given their button in this pass.
+  let placed = new Set();
+
+  function discard(own) {
+    apply(removeNode, own, []);
+    owned.delete(own);
+  }
+
   // Puts `make()`'s button right after `unit`, once: a known button that
-  // still sits there is kept, one the page moved or dropped is replaced.
+  // still sits there is kept, one the page moved or dropped is replaced, and
+  // one left elsewhere in the row (the site rebuilt it around ours) goes.
   function anchor(unit, make) {
     const known = ownFor.get(unit);
-    if (known && known.isConnected && known.previousElementSibling === unit)
-      return known;
-    if (known) apply(removeNode, known, []);
-    const next = unit.nextElementSibling;
-    if (next && owned.has(next)) apply(removeNode, next, []);
+    const kept =
+      known && known.isConnected && known.previousElementSibling === unit;
+    const row = unit.parentElement;
+    if (row) {
+      if (placed.has(row)) return known || null;
+      placed.add(row);
+    }
+    let child = row && row.firstElementChild;
+    while (child) {
+      const next = child.nextElementSibling;
+      if (owned.has(child) && !(kept && child === known)) discard(child);
+      child = next;
+    }
+    if (kept) return known;
+    if (known) discard(known);
     const own = make();
     apply(insertAfter, unit, [own]);
     ownFor.set(unit, own);
@@ -1797,12 +1934,18 @@
     }
   }
 
+  // Whether the buttons now in the page's rows are shown.
+  let revealed = false;
+
   function syncAnchored() {
     for (const own of owned) {
       if (!own.isConnected) owned.delete(own);
-      else css(own, { display: show ? displayOf.get(own) : "none" });
+      else if (show !== revealed)
+        css(own, { display: show ? displayOf.get(own) : "none" });
     }
+    revealed = show;
     if (!show) return;
+    placed = new Set();
     const s = site();
     if (s === "instagram") syncInstagram();
     else if (s === "youtube") syncYoutube();
@@ -1882,7 +2025,7 @@
       "pointerleave",
       () => {
         hovered = false;
-        schedule();
+        schedule(PICK);
       },
     ]);
     (document.fullscreenElement || document.documentElement).append(host);
@@ -1897,34 +2040,96 @@
     );
   }
 
-  // Puts a floating button in the corner of `el`.
-  function float(own, el, leftSide) {
+  const FLOAT_SIZE = 36;
+  const CONTROL =
+    "a[href],button,input,select,textarea,summary,[role='button'],[role='link'],[role='slider'],[role='menuitem']";
+
+  // The site's own control lying over `el` where the button would go. One that
+  // takes up most of `el` is a layer over it, not a control in a corner.
+  function controlAt(own, el, r, left, top) {
+    const far = FLOAT_SIZE - 2;
+    const spots = [2, 2, far, 2, 2, far, far, far, far / 2, far / 2];
+    for (let i = 0; i < spots.length; i += 2) {
+      const over = apply(elementsAt, document, [
+        left + spots[i],
+        top + spots[i + 1],
+      ]);
+      for (let j = 0; j < over.length; j += 1) {
+        const hit = over[j];
+        if (hit === el) break;
+        if (hit === own || hit === host || hit === imageHost) continue;
+        const control = within(hit, CONTROL);
+        if (!control || control.contains(el)) continue;
+        const c = apply(getRect, control, []);
+        if (c.width < r.width * 0.6 && c.height < r.height * 0.6) return c;
+      }
+    }
+    return null;
+  }
+
+  // Where in `el` a button goes: its own upper corner, else the other one,
+  // else below the controls that hold both.
+  function cornerOf(own, el, leftSide) {
+    const r = apply(getRect, el, []);
+    const above = r.top > 0 ? r.top : 0;
+    const start = above + INSET;
+    const lowest = above + (r.bottom - above) / 2 - FLOAT_SIZE;
+    const at = (onLeft) =>
+      onLeft ? r.left + INSET : r.right - FLOAT_SIZE - INSET;
+    for (const onLeft of [leftSide, !leftSide])
+      if (!controlAt(own, el, r, at(onLeft), start))
+        return { onLeft, down: start - r.top };
+    let top = start;
+    for (let i = 0; i < 4; i += 1) {
+      const blocking = controlAt(own, el, r, at(leftSide), top);
+      if (!blocking) return { onLeft: leftSide, down: top - r.top };
+      top = blocking.bottom + 8;
+      if (top > lowest) break;
+    }
+    return { onLeft: leftSide, down: start - r.top };
+  }
+
+  // Puts a floating button at `corner` of `el`, wherever `el` is now.
+  function float(own, el, corner) {
     const parent = document.fullscreenElement || document.documentElement;
     if (own.parentNode !== parent) parent.append(own);
     const r = apply(getRect, el, []);
-    const width = own.offsetWidth || 36;
-    const left = leftSide ? r.left + INSET : r.right - width - INSET;
-    const top = Math.max(r.top, 0) + INSET;
-    own.style.setProperty(
-      "transform",
-      `translate(${Math.max(4, Math.round(left))}px, ${Math.max(4, Math.round(top))}px)`,
-      "important",
-    );
-    css(own, { opacity: "1", display: "block", "pointer-events": "auto" });
+    const left = corner.onLeft
+      ? r.left + INSET
+      : r.right - FLOAT_SIZE - INSET;
+    const wanted = r.top + corner.down;
+    const top = wanted > INSET ? wanted : INSET;
+    css(own, {
+      transform: `translate(${Math.max(4, Math.round(left))}px, ${Math.max(4, Math.round(top))}px)`,
+      opacity: "1",
+      display: "block",
+      "pointer-events": "auto",
+    });
   }
+
+  let corner = null;
+  let imageCorner = null;
 
   function place(el) {
     ensureFloat();
-    float(host, el, vertical(apply(getRect, el, [])));
+    corner = cornerOf(host, el, vertical(apply(getRect, el, [])));
+    float(host, el, corner);
     host.setAttribute("data-on", "");
   }
 
   function hide() {
-    if (host) {
+    if (current && host) {
       host.removeAttribute("data-on");
       css(host, { opacity: "0", "pointer-events": "none" });
     }
     current = null;
+  }
+
+  // Keeps what floats on its media while the page moves under it.
+  function follow() {
+    if (current && corner && current.isConnected) float(host, current, corner);
+    if (currentImage && imageCorner && currentImage.isConnected)
+      float(imageHost, currentImage, imageCorner);
   }
 
   // ── One image: searches, and any other page ───────────────────────────
@@ -2063,7 +2268,7 @@
   }
 
   function hideImage() {
-    if (imageHost) {
+    if (currentImage && imageHost) {
       imageHost.removeAttribute("data-image-on");
       css(imageHost, { opacity: "0", "pointer-events": "none" });
     }
@@ -2076,7 +2281,11 @@
       return;
     }
     const held = imageHovered && currentImage && currentImage.isConnected;
-    const next = held ? currentImage : pickImage();
+    if (held) {
+      follow();
+      return;
+    }
+    const next = pickImage();
     if (!next || (host && host.hasAttribute("data-on"))) {
       hideImage();
       return;
@@ -2096,19 +2305,13 @@
         "pointerleave",
         () => {
           imageHovered = false;
-          schedule();
+          schedule(PICK);
         },
       ]);
     }
-    float(imageHost, next, false);
+    imageCorner = cornerOf(imageHost, next, false);
+    float(imageHost, next, imageCorner);
     imageHost.setAttribute("data-image-on", "");
-  }
-
-  function update() {
-    frame = 0;
-    syncAnchored();
-    updateVideo();
-    updateImage();
   }
 
   function updateVideo() {
@@ -2118,7 +2321,7 @@
     }
     // The button stays put while the pointer is on it.
     if (hovered && current && current.isConnected) {
-      place(current);
+      follow();
       return;
     }
     const next = pickActive();
@@ -2131,17 +2334,105 @@
   }
 
   const active = () => show || searchImages || webImages;
+  // Whether a button can float here at all, and so follows the pointer.
+  const floating = () => (show && floats()) || imagesOn();
 
-  function schedule() {
-    if (!frame) frame = raf(update);
+  // Work waits here for its turn: a feed changes on every frame, and reading
+  // it that often is what made long scrolling slow.
+  const FOLLOW = 1;
+  const PICK = 2;
+  const ROWS = 4;
+  let due = 0;
+  let frame = 0;
+  let timer = 0;
+  let wakesAt = 0;
+  let pickedAt = -PICK_MS;
+  let rowsAt = -ROWS_MS;
+
+  function schedule(work) {
+    due |= work;
+    if (!due || frame) return;
+    const now = clock();
+    const picks = due & PICK ? pickedAt + PICK_MS - now : ROWS_MS;
+    const rows = due & ROWS ? rowsAt + ROWS_MS - now : ROWS_MS;
+    const wait = due & FOLLOW ? 0 : picks < rows ? picks : rows;
+    if (wait <= 0) {
+      frame = raf(run);
+      return;
+    }
+    if (timer && wakesAt <= now + wait) return;
+    cancel(timer);
+    wakesAt = now + wait;
+    timer = later(() => {
+      timer = 0;
+      schedule(0);
+    }, wait);
   }
 
+  function run() {
+    frame = 0;
+    if (!watching) return;
+    const now = clock();
+    const follows = due & FOLLOW;
+    due &= ~FOLLOW;
+    if (due & ROWS && now - rowsAt >= ROWS_MS) {
+      due &= ~ROWS;
+      rowsAt = now;
+      syncAnchored();
+    }
+    if (due & PICK && now - pickedAt >= PICK_MS) {
+      due &= ~PICK;
+      pickedAt = now;
+      updateVideo();
+      updateImage();
+    } else if (follows) follow();
+    // What was just placed is no news.
+    if (observer) apply(takeRecords, observer, []);
+    schedule(0);
+  }
+
+  // Feeds swap their items in place, so any change to the tree is a reason to
+  // look again, in its turn. Nothing is watched while no button is on or the
+  // page is hidden.
+  const observer = NativeMutationObserver
+    ? new NativeMutationObserver(() => schedule(ROWS | (floating() ? PICK : 0)))
+    : null;
+  const observe = NativeMutationObserver && NativeMutationObserver.prototype.observe;
+  const disconnect =
+    NativeMutationObserver && NativeMutationObserver.prototype.disconnect;
+  const takeRecords =
+    NativeMutationObserver && NativeMutationObserver.prototype.takeRecords;
+  let watching = false;
+
+  function watch() {
+    const root = document.documentElement;
+    const wanted = !!root && active() && !apply(hiddenOf, document, []);
+    if (wanted === watching) return;
+    watching = wanted;
+    if (wanted) {
+      if (observer)
+        apply(observe, observer, [root, { childList: true, subtree: true }]);
+      schedule(ROWS | PICK);
+      return;
+    }
+    if (observer) apply(disconnect, observer, []);
+    cancel(timer);
+    timer = 0;
+    due = 0;
+  }
+
+  // Something of the page's moved or changed, not its tree alone.
+  function stirred() {
+    if (watching) schedule(ROWS | (floating() ? FOLLOW | PICK : 0));
+  }
+
+  apply(addListener, document, ["visibilitychange", watch]);
   apply(addListener, document, [
     "pointermove",
     (event) => {
       if (!event.isTrusted) return;
       pointer = { x: event.clientX, y: event.clientY };
-      if (active()) schedule();
+      if (watching && floating()) schedule(PICK);
     },
     { passive: true, capture: true },
   ]);
@@ -2151,7 +2442,7 @@
       // Left the window: nothing is under the pointer any more.
       if (!event.relatedTarget) {
         pointer = null;
-        if (active()) schedule();
+        if (watching && floating()) schedule(PICK);
       }
     },
     { passive: true, capture: true },
@@ -2163,7 +2454,7 @@
       if (!(v instanceof HTMLVideoElement)) return;
       playing = v;
       playingUntil = Date.now() + 4000;
-      if (active()) schedule();
+      if (watching && floating()) schedule(PICK);
     },
     true,
   ]);
@@ -2180,41 +2471,20 @@
       type === "scroll" || type === "resize" || type === "load"
         ? globalThis
         : document,
-      [
-        type,
-        () => {
-          if (active()) schedule();
-        },
-        { passive: true, capture: true },
-      ],
+      [type, stirred, { passive: true, capture: true }],
     );
   }
-  // Feeds swap their items in place; any change to the tree re-picks (once
-  // per frame, whatever the page churns).
-  if (NativeMutationObserver) {
-    const observer = new NativeMutationObserver(() => {
-      if (active()) schedule();
-    });
-    const watch = () =>
-      observer.observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-      });
-    if (document.documentElement) watch();
-    else
-      apply(addListener, document, ["DOMContentLoaded", watch, { once: true }]);
-  }
 
-  function drain(enabled, onSearches, onPages) {
+  function drain(token, enabled, onSearches, onPages) {
+    if (token !== TOKEN) return "{}";
     show = enabled === true;
     searchImages = onSearches === true;
     webImages = onPages === true;
-    if (active()) update();
-    else {
-      hide();
-      hideImage();
-      syncAnchored();
-    }
+    watch();
+    syncAnchored();
+    updateVideo();
+    updateImage();
+    if (observer && watching) apply(takeRecords, observer, []);
     const media = [];
     const seen = new Set();
     for (const el of candidates()) {
@@ -2224,7 +2494,6 @@
         apply(arrayPush, media, [m]);
       }
     }
-    const batch = apply(arraySplice, intents, [0, intents.length]);
     // Built from primitive strings only: JSON.stringify of a string never
     // consults toJSON, so the page cannot rewrite the result.
     const str = (v) => (typeof v === "string" ? stringify(v) : "null");
@@ -2254,14 +2523,18 @@
     let out = '{"media":[';
     for (let i = 0; i < media.length; i += 1)
       out += (i ? "," : "") + one(media[i], false);
-    out += '],"intents":[';
-    for (let i = 0; i < batch.length; i += 1) {
-      const pressed = batch[i].kind;
+    // Oldest first.
+    let waiting = "";
+    for (let press = pressed; press; press = press.before) {
       const kind =
-        pressed === "picker" || pressed === "image" ? pressed : "quick";
-      out += `${i ? "," : ""}{"kind":"${kind}","media":${one(batch[i].media, true)}}`;
+        press.kind === "picker" || press.kind === "image"
+          ? press.kind
+          : "quick";
+      waiting = `{"kind":"${kind}","media":${one(press.media, true)}}${waiting ? "," : ""}${waiting}`;
     }
-    return out + "]}";
+    pressed = null;
+    presses = 0;
+    return `${out}],"intents":[${waiting}]}`;
   }
 
   defineProperty(globalThis, KEY, {

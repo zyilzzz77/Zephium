@@ -38,6 +38,32 @@ pub struct SpaceStorageInfo {
     pub storage_profile: ProfileId,
     pub is_private: bool,
 }
+/// What the window shows, for telling where a copy was made and where a paste
+/// goes. A private page is only an id here, never an address or a title.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowContext {
+    /// A private window exists, shown or set aside.
+    pub private_open: bool,
+    /// Its tabs are what the window shows.
+    pub private_shown: bool,
+    /// They were until a moment ago: something copied there may be heard of
+    /// only now.
+    pub private_recent: bool,
+    /// The page in front, unless one of the browser's own pages covers it.
+    pub tab: Option<ItemId>,
+    /// That page, when it is a regular webpage.
+    pub page: Option<WindowPage>,
+    /// The browser's own page in front, by its command's name.
+    pub own_page: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowPage {
+    pub storage_profile: ProfileId,
+    pub url: String,
+    pub title: String,
+}
+
 /// Unique application-owned lifecycle authority for the agent browser.
 ///
 /// This exists only in the dormant agentic composition graph. It is consumed
@@ -707,6 +733,10 @@ pub enum Command {
     ResolveSpaceStorage {
         space: Option<SpaceId>,
         reply: SyncSender<Option<SpaceStorageInfo>>,
+    },
+    /// What the focused window shows.
+    ResolveWindowContext {
+        reply: SyncSender<Option<WindowContext>>,
     },
     /// The profile an installation from `tab` would go to.
     ResolveWebExtensionTarget {

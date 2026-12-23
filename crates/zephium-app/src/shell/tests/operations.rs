@@ -381,6 +381,73 @@ fn extensions_opened_from_settings_returns_to_settings_with_the_web_tab_active()
     assert_eq!(active_id(&screen), web);
 }
 
+/// Settings, then Extensions opened from it, over an ordinary webpage.
+fn extensions_over_settings() -> (Shell, Arc<FakeEngine>, Screen, ItemId, ItemId) {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let web = active_id(&screen);
+    navigate_and_commit(&mut shell, web, "extensions-store.example");
+    shell.handle_operation(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    shell.handle_operation(Command::ShowBrowserPage(Some(
+        crate::BrowserPage::Extensions,
+    )));
+    let extensions = active_id(&screen);
+    assert_eq!(
+        shell.browser_extensions_return,
+        Some(crate::BrowserPage::Settings)
+    );
+    (shell, engine, screen, web, extensions)
+}
+
+#[test]
+fn the_web_store_opens_in_its_own_tab_from_extensions_reached_through_settings() {
+    for url in [
+        "https://chromewebstore.google.com/",
+        "https://chromewebstore.google.com/detail/dbepggeogbaibhgnhhndojpepiihcmeb",
+    ] {
+        let (mut shell, engine, screen, web, extensions) = extensions_over_settings();
+        shell.handle_operation(Command::OpenUrl {
+            input: url.into(),
+            new_tab: true,
+        });
+        let store = active_id(&screen);
+        assert!(store != web && store != extensions, "{url} opened no tab");
+        assert!(engine
+            .calls()
+            .iter()
+            .any(|call| call.starts_with(&format!("create {store} {url} "))));
+        // Neither Settings nor Extensions is left standing over the page.
+        assert_eq!(shell.active_browser_page(), None);
+        assert_eq!(shell.browser_extensions_return, None);
+        assert!(shell.browser_after_return.is_none());
+        assert!(shell.browser_page_after_return.is_none());
+    }
+}
+
+#[test]
+fn commands_waiting_on_extensions_reached_through_settings_still_run() {
+    let (mut shell, _engine, screen, web, extensions) = extensions_over_settings();
+    shell.handle_operation(Command::Open);
+    let fresh = active_id(&screen);
+    assert!(fresh != web && fresh != extensions);
+    assert!(shell.items.tab(fresh).unwrap().url.is_none());
+    assert_eq!(shell.active_browser_page(), None);
+
+    // An address typed over the Extensions tab opens beside it.
+    let (mut shell, engine, screen, web, extensions) = extensions_over_settings();
+    shell.handle_operation(Command::Navigate {
+        id: extensions,
+        input: "https://typed.example/".into(),
+    });
+    let typed = active_id(&screen);
+    assert!(typed != web && typed != extensions);
+    assert!(engine
+        .calls()
+        .iter()
+        .any(|call| call.starts_with(&format!("create {typed} https://typed.example/ "))));
+    assert_eq!(shell.active_browser_page(), None);
+}
+
 #[test]
 fn a_new_tab_asked_for_from_settings_over_a_page_is_the_new_tab() {
     let (mut shell, engine, screen) = setup();

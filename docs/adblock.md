@@ -215,9 +215,11 @@ intercepted, so they have no main-document source either. The report still
 counts attribution-sensitive rules separately from resource-type losses.
 
 Document-created fixed scripts and constructed sheets provide main-document
-cosmetics and personal hides. Live updates use `ExecuteScript`, with exact
+cosmetics and personal hides. Live updates use `Runtime.evaluate` without a user
+gesture (`ExecuteScript` would count as the person's click), with exact
 document token, URL, navigation identity and policy generation. There are no
-adblock FrameCreated/Frame2/Frame7 handlers, CDP, WebMessage or host objects.
+adblock FrameCreated/Frame2/Frame7 handlers, CDP events, WebMessage or host
+objects.
 Physical Windows qualification must still establish CSP behavior and rendering.
 
 ## Cosmetics, site controls and picker

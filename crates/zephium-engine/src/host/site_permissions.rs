@@ -63,6 +63,63 @@ const KINDS: [(SitePermissionKind, COREWEBVIEW2_PERMISSION_KIND); 9] = [
     ),
 ];
 
+/// Sites people open to watch, to listen or to hear when someone writes. They
+/// may start with sound by themselves, as in Edge and Chrome; anywhere else
+/// sound waits for the first click. WebView2 takes this by origin only.
+#[cfg(target_os = "windows")]
+const PLAYERS: [&str; 21] = [
+    "https://www.youtube.com",
+    "https://m.youtube.com",
+    "https://music.youtube.com",
+    "https://open.spotify.com",
+    "https://music.apple.com",
+    "https://soundcloud.com",
+    "https://www.deezer.com",
+    "https://www.twitch.tv",
+    "https://vimeo.com",
+    "https://www.dailymotion.com",
+    "https://www.netflix.com",
+    "https://www.primevideo.com",
+    "https://www.disneyplus.com",
+    "https://www.hotstar.com",
+    "https://www.vidio.com",
+    "https://www.bilibili.com",
+    "https://www.bilibili.tv",
+    "https://www.tiktok.com",
+    "https://web.whatsapp.com",
+    "https://web.telegram.org",
+    "https://discord.com",
+];
+
+/// Lets [`PLAYERS`] start by themselves in the profile `core` shows. Only a
+/// person's own tabs ask for it: agent and Work views have profiles of their
+/// own, which never hear of it.
+#[cfg(target_os = "windows")]
+pub(super) fn allow_players(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Profile4, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+    };
+    use windows::core::Interface as _;
+    let Ok(profile) = crate::platform::imp::extensions::profile(core)
+        .and_then(|profile| profile.cast::<ICoreWebView2Profile4>())
+    else {
+        return;
+    };
+    for origin in PLAYERS {
+        let done = webview2_com::SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
+        // SAFETY: a live human profile on its owning apartment; the origin
+        // outlives the call. Refused, the site waits for a click like others.
+        let _ = unsafe {
+            profile.SetPermissionState(
+                COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+                &windows::core::HSTRING::from(origin),
+                COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                &done,
+            )
+        };
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn native_kind(kind: SitePermissionKind) -> Option<COREWEBVIEW2_PERMISSION_KIND> {
     KINDS

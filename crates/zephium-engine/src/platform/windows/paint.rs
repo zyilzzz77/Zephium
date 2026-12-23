@@ -7,19 +7,18 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use webview2_com::ExecuteScriptCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use wry::WebViewExtWindows;
 use zephium_core::ids::ItemId;
 
-use super::{schedule_browser_timeout, ContentPolicyTimeout, Stage};
+use super::{evaluate_passively, schedule_browser_timeout, ContentPolicyTimeout, Stage};
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 // Long enough for most sites' first paint after commit: lifting sooner shows
 // the engine's empty white page, which reads as a flash.
 const MAX_COVER_TIME: Duration = Duration::from_millis(1200);
-// ExecuteScript does not await promises and WebView2 has no paint event, so
-// the handoff asks again each display frame or two.
+// WebView2 has no paint event, so the handoff asks again each display frame
+// or two.
 const POLL_INTERVAL: Duration = Duration::from_millis(32);
 // One more poll after the answer lets the painted frame reach the screen.
 const SETTLE_POLLS: u8 = 1;
@@ -113,24 +112,20 @@ fn ask(state: &Rc<State>) {
         return;
     }
     let answered = Rc::downgrade(state);
-    let callback = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
-        if let Some(state) = answered.upgrade() {
-            if result.is_ok() && value == "true" {
-                state.painted.set(Some(SETTLE_POLLS));
+    // A fixed expression; it reads one performance entry and touches no DOM.
+    let sent = evaluate_passively(
+        &state.core,
+        "performance.getEntriesByName('first-contentful-paint').length > 0",
+        move |value| {
+            if let Some(state) = answered.upgrade() {
+                if value.as_deref() == Some("true") {
+                    state.painted.set(Some(SETTLE_POLLS));
+                }
+                schedule_poll(&state);
             }
-            schedule_poll(&state);
-        }
-        Ok(())
-    }));
-    // SAFETY: a fixed expression on the live controller's STA; it reads one
-    // performance entry and touches no DOM.
-    let sent = unsafe {
-        state.core.ExecuteScript(
-            windows_core::w!("performance.getEntriesByName('first-contentful-paint').length > 0"),
-            &callback,
-        )
-    };
-    if sent.is_err() {
+        },
+    );
+    if !sent {
         state.finish();
     }
 }

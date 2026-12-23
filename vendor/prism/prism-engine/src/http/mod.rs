@@ -240,6 +240,14 @@ impl HttpCtx {
     }
 }
 
+/// Zephium patch: takes off what signs a request in, for a request to another scheme, host or
+/// port than it was given for: the same headers a redirect there loses.
+pub(crate) fn drop_credentials(headers: &mut HeaderMap) {
+    for name in ["authorization", "cookie", "cookie2", "proxy-authorization"] {
+        headers.remove(name);
+    }
+}
+
 /// Builds the static request headers (custom headers, cookies, referer, identity encoding).
 pub(crate) fn base_headers(
     custom: &[(String, String)],
@@ -262,6 +270,8 @@ pub(crate) fn base_headers(
                 | "content-length"
                 | "connection"
                 | "transfer-encoding"
+                // Zephium patch: the client itself signs in to the proxy; no server hears of it.
+                | "proxy-authorization"
         ) {
             continue;
         }
@@ -571,9 +581,28 @@ mod tests {
         assert_eq!(h["accept-encoding"], "identity");
         assert!(base_headers(&[("bad header".into(), "x".into())], None, None).is_err());
 
+        // A proxy's sign-in never travels as a header of the request.
+        let named = [
+            ("Proxy-Authorization".into(), "Basic x".into()),
+            ("Authorization".into(), "Bearer x".into()),
+            ("Cookie2".into(), "y".into()),
+        ];
+        let mut h = base_headers(&named, Some("a=b"), Some("http://ref/")).unwrap();
+        assert!(!h.contains_key("proxy-authorization"));
+        assert!(h.contains_key("authorization"));
+        let all = h.len();
+        drop_credentials(&mut h);
+        assert_eq!(all - h.len(), 3, "{h:?}");
+        assert!(h.contains_key("referer") && h.contains_key("accept-encoding"));
+
         let p = Url::parse("http://p/a").unwrap();
         let m = Url::parse("http://m/a").unwrap();
         let s = Sources::new(p.clone(), None, std::slice::from_ref(&m));
+        // The site is one scheme, host and port.
+        assert!(s.is_own_site(&Url::parse("http://p:80/other").unwrap()));
+        for other in ["https://p/a", "http://p:8080/a", "http://www.p/a"] {
+            assert!(!s.is_own_site(&Url::parse(other).unwrap()), "{other}");
+        }
         // Unvalidated mirrors are not used.
         assert_eq!(s.pick(1).0, SourceRef::Primary);
         s.validate_mirror(0, None);

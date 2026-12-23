@@ -19,6 +19,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     captionReplay: async () => {},
     downloadIndicatorRects: async () => false,
+    prismPickerTab: async () => true,
     airspaceCuts: async () => false,
     pagePermissionCardHost: async () => {},
     accountGet: async () => ({ account: accountFixture(), fault: null, retry_after: null }),

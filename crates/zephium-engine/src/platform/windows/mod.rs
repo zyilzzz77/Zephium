@@ -42,6 +42,10 @@ pub(crate) use http_auth::BasicAuthResponder;
 mod audio;
 pub use audio::{install_audio_observer, AudioObserver};
 mod automatic_pip;
+mod page_script;
+pub(crate) use page_script::{
+    call as protocol_call, evaluate_isolated, evaluate_passively, IsolatedScript,
+};
 mod favicon;
 pub use favicon::{install_favicon_observer, FaviconObserver};
 mod fullscreen;
@@ -174,11 +178,10 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, BasicAuthenticationRequestedEventHandler,
     BrowserProcessExitedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
     ClearBrowsingDataCompletedHandler, ClientCertificateRequestedEventHandler,
-    ExecuteScriptCompletedHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
-    LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler,
-    NewBrowserVersionAvailableEventHandler, ProcessFailedEventHandler,
-    ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
-    ZoomFactorChangedEventHandler,
+    FocusChangedEventHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    NavigationStartingEventHandler, NewBrowserVersionAvailableEventHandler,
+    ProcessFailedEventHandler, ServerCertificateErrorDetectedEventHandler,
+    SourceChangedEventHandler, ZoomFactorChangedEventHandler,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
@@ -912,15 +915,13 @@ fn probe_responsiveness(core: &ICoreWebView2, probing: &Rc<Cell<bool>>, report: 
     }
     let settled = probing.clone();
     let answered = report.clone();
-    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, _| {
+    let asked = evaluate_passively(core, "0", move |answer| {
         settled.set(false);
-        if result.is_ok() {
+        if answer.is_some() {
             answered(true);
         }
-        Ok(())
-    }));
-    // SAFETY: the sender's live core on its UI thread; constant script.
-    if unsafe { core.ExecuteScript(windows_core::w!("0"), &handler) }.is_err() {
+    });
+    if !asked {
         probing.set(false);
     }
 }

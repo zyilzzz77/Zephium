@@ -77,6 +77,7 @@ it("groups sections as Browser, Work and App with stable ids", async () => {
     "network",
     "autofill",
     "downloads",
+    "clipboard",
     "focus",
     "performance",
   ]);
@@ -218,3 +219,16 @@ it.each([
     }
   },
 );
+
+it("offers clipboard history only where Zephium can listen to the clipboard", async () => {
+  vi.resetModules();
+  vi.doMock("$shared/platform", () => ({ IS_WINDOWS: false, IS_MAC: true }));
+  try {
+    const { shownSections, searchSettings } = await import("../lib/settings-model");
+    expect(shownSections().some((section) => section.id === "clipboard")).toBe(false);
+    expect(searchSettings("clipboard history")).toEqual([]);
+  } finally {
+    vi.doUnmock("$shared/platform");
+    vi.resetModules();
+  }
+});

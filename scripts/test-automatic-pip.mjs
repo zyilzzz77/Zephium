@@ -332,3 +332,69 @@ test('WebKit shadow video keeps automatic ownership and media controls', async (
   assert.equal(await act('pip', 0), true);
   assert.equal(video.webkitPresentationMode, 'inline');
 });
+
+// A player that keeps its own idea of what plays: its button turns that idea
+// around and brings the element after it, as Spotify's does.
+function ownPlayer({ host = 'open.spotify.com', idea = true, playing = idea, answers = true } = {}) {
+  const f = fixture();
+  const player = { idea, presses: 0 };
+  f.video.paused = !playing;
+  const button = {
+    disabled: false,
+    click() {
+      player.presses++;
+      if (!answers) return;
+      player.idea = !player.idea;
+      f.video.paused = !player.idea;
+    },
+  };
+  f.doc.querySelector = selector =>
+    (selector === '[data-testid="control-button-playpause"]' ? button : null);
+  const context = {
+    ...mediaContext(f.doc),
+    location: { hostname: host },
+    setTimeout: fn => setTimeout(fn, 1),
+  };
+  return { ...f, player, button, act: runInNewContext(action, context) };
+}
+
+test('pausing Spotify presses its own button, so its next press resumes', async () => {
+  const { video, player, act } = ownPlayer();
+  assert.equal(await act('pause', 0), true);
+  assert.deepEqual([video.paused, player.idea, player.presses], [true, false, 1]);
+  assert.equal(await act('play', 0), true);
+  assert.deepEqual([video.paused, player.idea, player.presses], [false, true, 2]);
+});
+
+test('a player already out of step is brought back in it, and never the wrong way', async () => {
+  // Stopped behind its back: it still believes it plays.
+  const late = ownPlayer({ idea: true, playing: false });
+  assert.equal(await late.act('play', 0), true);
+  assert.deepEqual([late.video.paused, late.player.idea, late.player.presses], [false, true, 2]);
+  // Asked for what already is, nothing is pressed.
+  const still = ownPlayer({ idea: false });
+  assert.equal(await still.act('pause', 0), true);
+  assert.deepEqual([still.video.paused, still.player.presses], [true, 0]);
+});
+
+test('without a button that answers the element itself is turned', async () => {
+  const deaf = ownPlayer({ answers: false });
+  assert.equal(await deaf.act('pause', 0), true);
+  assert.deepEqual([deaf.video.paused, deaf.player.presses], [true, 2]);
+  const off = ownPlayer();
+  off.button.disabled = true;
+  assert.equal(await off.act('pause', 0), true);
+  assert.deepEqual([off.video.paused, off.player.presses], [true, 0]);
+  const gone = ownPlayer();
+  gone.doc.querySelector = () => null;
+  assert.equal(await gone.act('pause', 0), true);
+  assert.equal(gone.video.paused, true);
+});
+
+test('no other site has a button of its pressed', async () => {
+  for (const host of ['evil.example', 'open.spotify.com.evil.example', 'www.youtube.com']) {
+    const { video, player, act } = ownPlayer({ host });
+    assert.equal(await act('pause', 0), true);
+    assert.deepEqual([video.paused, player.presses], [true, 0], host);
+  }
+});

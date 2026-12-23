@@ -703,9 +703,12 @@ const CONTENT_STYLE_JS: &str = concat!(
 );
 
 /// Windows page views ease discrete mouse-wheel notches instead of jumping,
-/// using the calmer curve of Firefox/Zen smooth scrolling.
+/// using the calmer curve of Firefox/Zen smooth scrolling. Each view gets it
+/// with the settings of that moment.
 #[cfg(target_os = "windows")]
 const SMOOTH_SCROLL_JS: &str = include_str!("smooth_scroll.js");
+#[cfg(target_os = "windows")]
+const SMOOTH_SCROLL_ID: u128 = 8;
 
 #[derive(Clone, Copy)]
 struct ProtectedScriptSpec {
@@ -755,7 +758,7 @@ const PROTECTED_SCRIPT_SPECS: [ProtectedScriptSpec;
     },
     #[cfg(target_os = "windows")]
     ProtectedScriptSpec {
-        id: 8,
+        id: SMOOTH_SCROLL_ID,
         source: SMOOTH_SCROLL_JS,
         all_frames: true,
     },
@@ -1039,7 +1042,15 @@ fn platform_refusals(content: &UserContent) -> Vec<UserScriptRefusal> {
 
 impl EngineHost {
     pub(super) fn scripts_for(&self, partition: Partition) -> Vec<UserScript> {
-        self.user_content.scripts_for(partition)
+        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+        let mut scripts = self.user_content.scripts_for(partition);
+        #[cfg(target_os = "windows")]
+        if let Some(script) = scripts.iter_mut().find(|script| {
+            script.owner == ScriptOwner::Builtin && script.id == ScriptId::from(SMOOTH_SCROLL_ID)
+        }) {
+            script.source = super::smooth_scroll::script(super::smooth_scroll::current()).into();
+        }
+        scripts
     }
 
     pub(crate) fn set_user_content(

@@ -198,8 +198,8 @@
               <button
                 type="button"
                 class="media-control media-small"
-                aria-label={m.media_close()}
-                title={m.media_close()}
+                aria-label={player.playing ? m.media_close_playing() : m.media_close()}
+                title={player.playing ? m.media_close_playing() : m.media_close()}
                 onclick={() => mediaPlayer.close()}
               >
                 <Icon icon={Cancel01Icon} size={12} />

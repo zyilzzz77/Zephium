@@ -96,6 +96,28 @@
   }
   onDestroy(writeTint);
 
+  // Pages follow the smoothness once the slider rests, not at every step.
+  let smoothnessDraft = $state<number | null>(null);
+  let smoothness = $derived(
+    smoothnessDraft ?? Number(preferences.value("ui.smooth-scroll-intensity")),
+  );
+  // Windows' own switch for animations, which wins as Reduce motion does.
+  const system = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let systemReduces = $state(system.matches);
+  onMount(() => {
+    const update = () => (systemReduces = system.matches);
+    system.addEventListener("change", update);
+    return () => system.removeEventListener("change", update);
+  });
+  let reduced = $derived(systemReduces || preferences.value("ui.reduce-motion") === "true");
+  let smooth = $derived(preferences.value("ui.smooth-scroll") === "true");
+  function writeSmoothness(value: number) {
+    smoothnessDraft = value;
+    void preferences.set("ui.smooth-scroll-intensity", String(value)).finally(() => {
+      if (smoothnessDraft === value) smoothnessDraft = null;
+    });
+  }
+
   let codeFontOptions = $derived([
     { value: "system", label: m.look_code_system() },
     ...codeFonts
@@ -248,6 +270,41 @@
       onchange={(v) => void preferences.set("ui.reduce-motion", String(v))}
     /></SettingsRow
   >
+  {#if IS_WINDOWS}
+    <SettingsRow
+      settingId="appearance.smooth-scroll"
+      title={m.settings_smooth_scroll()}
+      description={systemReduces
+        ? m.settings_smooth_scroll_system()
+        : reduced
+          ? m.settings_smooth_scroll_reduced()
+          : m.settings_smooth_scroll_desc()}
+      ><Switch
+        label={m.settings_smooth_scroll()}
+        labelHidden
+        checked={smooth}
+        disabled={preferences.saving() || reduced}
+        onchange={(v) => void preferences.set("ui.smooth-scroll", String(v))}
+      /></SettingsRow
+    >
+    <SettingsRow
+      settingId="appearance.smooth-scroll-intensity"
+      title={m.settings_smooth_scroll_intensity()}
+      description={m.settings_smooth_scroll_intensity_desc()}
+    >
+      <div class="slider">
+        <Slider
+          label={m.settings_smooth_scroll_intensity()}
+          slim
+          value={smoothness}
+          disabled={reduced || !smooth}
+          format={(value) => `${value}%`}
+          onchange={(value) => (smoothnessDraft = value)}
+          oncommit={writeSmoothness}
+        />
+      </div>
+    </SettingsRow>
+  {/if}
 </SettingsGroup>
 
 <style>

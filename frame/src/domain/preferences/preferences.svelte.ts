@@ -15,6 +15,8 @@ const defaults = {
   "ui.accent": "graphite",
   "ui.material": "auto",
   "ui.reduce-motion": "false",
+  "ui.smooth-scroll": "true",
+  "ui.smooth-scroll-intensity": "85",
   "ui.newtab-greeting": "false",
   "ui.newtab-name": "false",
   "ui.newtab-clock": "true",
@@ -82,6 +84,9 @@ const defaults = {
   "download-indicator.show-speed": "true",
   "download-indicator.style": "detailed",
   "download-indicator.position": "top-right",
+  "clipboard.enabled": "false",
+  "clipboard.record-source": "true",
+  "clipboard.expire": "never",
 } as const;
 export type PreferenceKey = keyof typeof defaults;
 // WebKitGTK admits 32 requests per context; lazy modules must not lose that race.

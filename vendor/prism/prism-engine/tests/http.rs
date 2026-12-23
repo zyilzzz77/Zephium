@@ -1492,6 +1492,63 @@ async fn cross_origin_redirect_strips_cookie_and_auth() {
     }
 }
 
+/// Zephium patch: what signs the download in stays with the scheme, host and port it was given
+/// for, on the redirect itself and on every request made straight to its target afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn credentials_never_leave_the_origin_they_were_given_for() {
+    // Long enough for the other connections to go straight to the target.
+    let size = 24 * MIB;
+    for (case, own_server) in [("another port", false), ("another name", true)] {
+        let origin = default_server().await;
+        let cdn = default_server().await;
+        let server = if own_server { &origin } else { &cdn };
+        let mut target = server.url(&format!("/file/moved.bin?size={size}&seed=31"));
+        if own_server {
+            target = target.replacen("127.0.0.1", "localhost", 1);
+        }
+        let enc: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(
+            &origin.url(&format!("/redirect/1?code=302&to={enc}")),
+            dir.path(),
+            4,
+        );
+        req.cookies = Some("sid=secret".into());
+        req.headers = vec![
+            ("Authorization".into(), "Bearer secret".into()),
+            ("Proxy-Authorization".into(), "Basic secret".into()),
+        ];
+        let done = wait(&engine().start(req, None, vec![]), 60).await.unwrap();
+        assert_eq!(sha256_file(&done.path), expected_sha256(31, size));
+
+        let first = origin.stats();
+        let asked = |uri: &str| {
+            let of = if uri.starts_with("/file/") {
+                server.stats()
+            } else {
+                first.clone()
+            };
+            of.requests
+                .into_iter()
+                .filter(|r| r.uri.starts_with(uri))
+                .collect::<Vec<_>>()
+        };
+        for r in asked("/redirect/") {
+            assert!(r.cookie.is_some() && r.authorization, "{case}: {r:?}");
+            assert!(
+                !r.proxy_authorization,
+                "{case}: a server is no proxy: {r:?}"
+            );
+        }
+        let moved = asked("/file/");
+        assert!(moved.len() > 1, "{case}: several connections asked");
+        for r in moved {
+            let kept = r.cookie.is_some() || r.authorization || r.proxy_authorization;
+            assert!(!kept, "{case}: leaked {r:?}");
+        }
+    }
+}
+
 /// A finished download carries the Mark of the Web, with the URL it finally came from after the
 /// redirect and the page that linked it, so Windows checks it like a browser download.
 #[cfg(windows)]

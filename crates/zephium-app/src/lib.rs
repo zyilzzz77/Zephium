@@ -91,7 +91,7 @@ pub use api::{
     Command, ContentPolicyStatusQueryOutcome, EmitFn, MiniAction, PagePermissionPromptDecision,
     PageRequestDecision, PresentationChrome, SharedBlocker, SharedChrome, SharedEngine,
     SharedStore, ShellTerminalFailure, ShellTerminalFailureCallback, ShutdownOutcome,
-    SpaceStorageInfo, TabMetadata, WorkPaneTarget,
+    SpaceStorageInfo, TabMetadata, WindowContext, WindowPage, WorkPaneTarget,
 };
 pub use lookup::{NoteMatch, TaskMatch};
 pub use onboarding::{finish_onboarding, onboarding_due};

@@ -131,6 +131,7 @@ zephium-agentic = { workspace = true, optional = true }
 zephium-agent-controller = { workspace = true, optional = true }
 zephium-agent-runtime = { workspace = true, optional = true }
 zephium-agent-provider-transport = { workspace = true, optional = true }
+zephium-credentials.workspace = true
 zephium-engine.workspace = true
 zephium-store.workspace = true
 zephium-prism.workspace = true
@@ -147,6 +148,8 @@ tauri-specta.workspace = true
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["rustls-tls", "zip"] }
 base64.workspace = true
+sha2 = "=0.10.9"
+url.workspace = true
 minisign-verify = "=0.3.0"
 tempfile.workspace = true
 zephium-webext = { path = "../crates/zephium-webext", version = "=0.1.0" }
@@ -163,16 +166,17 @@ zbus = { version = "=5.17.0", default-features = false, features = ["async-io"] 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 # Exercise native parent paint without creating a WebView or user profile.
 tauri = { workspace = true, features = ["unstable"] }
+# Puts clipboard entries back as an earlier version kept them.
+rusqlite.workspace = true
 windows = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-zephium-credentials.workspace = true
 zephium-work-composition = { workspace = true, optional = true }
 zephium-blocker = { workspace = true, features = ["runtime", "runtime-exact"] }
 raw-window-handle.workspace = true
 webview2-com = "0.38"
 windows-version = "=0.1.7"
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Accessibility", "Win32_UI_Input", "Win32_System_LibraryLoader", "Win32_Media_Audio", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_System_Power", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_Globalization", "Data_Xml_Dom", "UI_Notifications"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Accessibility", "Win32_UI_Input", "Win32_System_LibraryLoader", "Win32_Media_Audio", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_System_Power", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_Globalization", "Data_Xml_Dom", "UI_Notifications"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zephium-blocker = { workspace = true, features = ["webkit"] }

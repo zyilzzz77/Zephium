@@ -17,6 +17,10 @@ struct Scope {
     splits: Option<Pane>,
 }
 
+/// Longer than a copy takes to be heard of and judged, however busy the
+/// clipboard is.
+const JUST_LEFT: std::time::Duration = std::time::Duration::from_secs(3);
+
 #[derive(Debug)]
 pub(super) struct PrivateSession {
     profile: ProfileId,
@@ -42,6 +46,13 @@ impl PrivateSession {
 impl Shell {
     pub(super) fn private_shown(&self) -> bool {
         self.private.as_ref().is_some_and(|session| session.shown)
+    }
+
+    /// Whether the window showed private tabs until so recently that what was
+    /// done there may still be on its way to whoever asks.
+    pub(super) fn private_just_left(&self) -> bool {
+        self.private_left
+            .is_some_and(|left| left.elapsed() < JUST_LEFT)
     }
 
     /// The regular scope the durable session should name, whichever scope
@@ -242,6 +253,9 @@ impl Shell {
             splits: win.splits.take(),
         };
         let entering = std::mem::replace(&mut session.other, leaving.clone());
+        if session.shown {
+            self.private_left = Some(std::time::Instant::now());
+        }
         session.shown = !session.shown;
         win.profile = entering.profile;
         win.space = entering.space;
@@ -274,6 +288,7 @@ impl Shell {
         };
         let mut effects = Vec::new();
         if session.shown {
+            self.private_left = Some(std::time::Instant::now());
             if let Some(win) = self.windows.focused_mut() {
                 win.profile = session.other.profile;
                 win.space = session.other.space;

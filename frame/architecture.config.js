@@ -100,6 +100,11 @@ export const architecture = {
             from: { element: { type: "features", captured: { module: "settings" } } },
             allow: { to: { element: { type: "features", captured: { module: "downloads" } } } },
           },
+          // Settings → Clipboard shows the same list as the quick panel.
+          {
+            from: { element: { type: "features", captured: { module: "settings" } } },
+            allow: { to: { element: { type: "features", captured: { module: "clipboard" } } } },
+          },
           {
             from: { file: { categories: "entry" } },
             allow: { to: element(["app", "shared", "styles"]) },

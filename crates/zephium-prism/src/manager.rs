@@ -1085,6 +1085,8 @@ fn restart_of(record: &PrismJobRecord) -> Option<Start> {
             cookies: None,
             user_agent: None,
             subtitles: false,
+            // Who named it is not kept, so it is held to the stricter rule.
+            from_page: true,
         }))
     } else {
         let site = record.media_site.as_deref().and_then(MediaSite::parse);

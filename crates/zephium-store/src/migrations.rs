@@ -2060,6 +2060,150 @@ pub static META: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 35,
+        up: |tx| {
+            // Clipboard history belongs to the application, as the system
+            // clipboard does. A source is a name and a host, never a path or
+            // a whole address; pictures are files the row names.
+            tx.execute_batch(
+                "CREATE TABLE clipboard_history (
+                     id TEXT PRIMARY KEY CHECK (length(id) = 26),
+                     kind TEXT NOT NULL CHECK (kind IN ('text', 'image')),
+                     text_content TEXT
+                         CHECK (text_content IS NULL
+                                OR length(CAST(text_content AS BLOB)) BETWEEN 1 AND 1048576),
+                     text_preview TEXT
+                         CHECK (text_preview IS NULL
+                                OR length(CAST(text_preview AS BLOB)) <= 1600),
+                     image_path TEXT CHECK (image_path IS NULL OR length(image_path) = 68),
+                     thumb_path TEXT CHECK (thumb_path IS NULL OR length(thumb_path) = 74),
+                     width INTEGER CHECK (width IS NULL OR width > 0),
+                     height INTEGER CHECK (height IS NULL OR height > 0),
+                     char_count INTEGER CHECK (char_count IS NULL OR char_count > 0),
+                     line_count INTEGER CHECK (line_count IS NULL OR line_count > 0),
+                     byte_size INTEGER NOT NULL CHECK (byte_size > 0),
+                     content_hash TEXT NOT NULL UNIQUE CHECK (length(content_hash) = 64),
+                     source_kind TEXT
+                         CHECK (source_kind IS NULL
+                                OR source_kind IN ('zephium', 'windows', 'unknown')),
+                     source_app TEXT
+                         CHECK (source_app IS NULL
+                                OR length(CAST(source_app AS BLOB)) BETWEEN 1 AND 256),
+                     source_app_exe TEXT
+                         CHECK (source_app_exe IS NULL
+                                OR (length(CAST(source_app_exe AS BLOB)) BETWEEN 1 AND 256
+                                    AND instr(source_app_exe, '/') = 0
+                                    AND instr(source_app_exe, '\\') = 0)),
+                     source_site_host TEXT
+                         CHECK (source_site_host IS NULL
+                                OR (length(CAST(source_site_host AS BLOB)) BETWEEN 1 AND 300
+                                    AND instr(source_site_host, '/') = 0
+                                    AND instr(source_site_host, '@') = 0
+                                    AND instr(source_site_host, '?') = 0
+                                    AND instr(source_site_host, '#') = 0)),
+                     source_site_title TEXT
+                         CHECK (source_site_title IS NULL
+                                OR length(CAST(source_site_title AS BLOB)) BETWEEN 1 AND 512),
+                     pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+                     created_at INTEGER NOT NULL CHECK (created_at >= 0),
+                     last_used_at INTEGER NOT NULL CHECK (last_used_at >= created_at),
+                     CHECK ((kind = 'text') = (text_content IS NOT NULL)),
+                     CHECK ((kind = 'text') = (text_preview IS NOT NULL)),
+                     CHECK ((kind = 'image') = (image_path IS NOT NULL)),
+                     CHECK ((kind = 'image') = (thumb_path IS NOT NULL)),
+                     CHECK ((kind = 'image') = (width IS NOT NULL AND height IS NOT NULL))
+                 ) STRICT;
+                 CREATE INDEX clipboard_history_used ON clipboard_history(last_used_at);
+                 CREATE INDEX clipboard_history_created ON clipboard_history(created_at);
+                 CREATE INDEX clipboard_history_pinned ON clipboard_history(pinned, last_used_at);",
+            )
+        },
+    },
+    Migration {
+        version: 36,
+        up: |tx| {
+            // What was copied is sealed before it is stored, with a key the
+            // system keeps for the current user, so its columns hold bytes.
+            // Entries from before come along word for word and marked as not
+            // sealed; only the application holds the key to seal them with.
+            tx.execute_batch(
+                "CREATE TABLE clipboard_key (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     kept BLOB NOT NULL CHECK (length(kept) BETWEEN 1 AND 4096)
+                 ) STRICT;
+                 DROP INDEX clipboard_history_used;
+                 DROP INDEX clipboard_history_created;
+                 DROP INDEX clipboard_history_pinned;
+                 ALTER TABLE clipboard_history RENAME TO clipboard_history_plain;
+                 CREATE TABLE clipboard_history (
+                     id TEXT PRIMARY KEY CHECK (length(id) = 26),
+                     kind TEXT NOT NULL CHECK (kind IN ('text', 'image')),
+                     sealed INTEGER NOT NULL CHECK (sealed IN (0, 1)),
+                     text_content BLOB
+                         CHECK (text_content IS NULL
+                                OR length(text_content) BETWEEN 1 AND 1048640),
+                     text_preview BLOB
+                         CHECK (text_preview IS NULL OR length(text_preview) <= 1664),
+                     image_path TEXT
+                         CHECK (image_path IS NULL
+                                OR length(image_path) = CASE sealed WHEN 1 THEN 71 ELSE 68 END),
+                     thumb_path TEXT
+                         CHECK (thumb_path IS NULL
+                                OR length(thumb_path) = CASE sealed WHEN 1 THEN 77 ELSE 74 END),
+                     width INTEGER CHECK (width IS NULL OR width > 0),
+                     height INTEGER CHECK (height IS NULL OR height > 0),
+                     char_count INTEGER CHECK (char_count IS NULL OR char_count > 0),
+                     line_count INTEGER CHECK (line_count IS NULL OR line_count > 0),
+                     byte_size INTEGER NOT NULL CHECK (byte_size > 0),
+                     content_hash TEXT NOT NULL UNIQUE CHECK (length(content_hash) = 64),
+                     source_kind TEXT
+                         CHECK (source_kind IS NULL
+                                OR source_kind IN ('zephium', 'windows', 'unknown')),
+                     source_app TEXT
+                         CHECK (source_app IS NULL
+                                OR length(CAST(source_app AS BLOB)) BETWEEN 1 AND 256),
+                     source_app_exe TEXT
+                         CHECK (source_app_exe IS NULL
+                                OR (length(CAST(source_app_exe AS BLOB)) BETWEEN 1 AND 256
+                                    AND instr(source_app_exe, '/') = 0
+                                    AND instr(source_app_exe, '\\') = 0)),
+                     source_site_host TEXT
+                         CHECK (source_site_host IS NULL
+                                OR (length(CAST(source_site_host AS BLOB)) BETWEEN 1 AND 300
+                                    AND instr(source_site_host, '/') = 0
+                                    AND instr(source_site_host, '@') = 0
+                                    AND instr(source_site_host, '?') = 0
+                                    AND instr(source_site_host, '#') = 0)),
+                     source_site_title TEXT
+                         CHECK (source_site_title IS NULL
+                                OR length(CAST(source_site_title AS BLOB)) BETWEEN 1 AND 512),
+                     pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+                     created_at INTEGER NOT NULL CHECK (created_at >= 0),
+                     last_used_at INTEGER NOT NULL CHECK (last_used_at >= created_at),
+                     CHECK ((kind = 'text') = (text_content IS NOT NULL)),
+                     CHECK ((kind = 'text') = (text_preview IS NOT NULL)),
+                     CHECK ((kind = 'image') = (image_path IS NOT NULL)),
+                     CHECK ((kind = 'image') = (thumb_path IS NOT NULL)),
+                     CHECK ((kind = 'image') = (width IS NOT NULL AND height IS NOT NULL))
+                 ) STRICT;
+                 INSERT INTO clipboard_history (
+                     id, kind, sealed, text_content, text_preview, image_path, thumb_path, width,
+                     height, char_count, line_count, byte_size, content_hash, source_kind,
+                     source_app, source_app_exe, source_site_host, source_site_title, pinned,
+                     created_at, last_used_at)
+                 SELECT id, kind, 0, CAST(text_content AS BLOB), CAST(text_preview AS BLOB),
+                     image_path, thumb_path, width, height, char_count, line_count, byte_size,
+                     content_hash, source_kind, source_app, source_app_exe, source_site_host,
+                     source_site_title, pinned, created_at, last_used_at
+                 FROM clipboard_history_plain;
+                 DROP TABLE clipboard_history_plain;
+                 CREATE INDEX clipboard_history_used ON clipboard_history(last_used_at);
+                 CREATE INDEX clipboard_history_created ON clipboard_history(created_at);
+                 CREATE INDEX clipboard_history_pinned ON clipboard_history(pinned, last_used_at);",
+            )
+        },
+    },
 ];
 
 fn record_media(tx: &Transaction) -> rusqlite::Result<()> {
@@ -3084,6 +3228,8 @@ mod tests {
         (32, 0xcdbb16c30e0a5fb3),
         (33, 0x8e3a32c6111e6321),
         (34, 0x428c1adb031a939c),
+        (35, 0x2d4ccbf97beb1cb0),
+        (36, 0x4cade1514129b790),
     ];
     const PROFILE_SCHEMA_FINGERPRINTS: &[(i64, u64)] = &[
         (1, 0x10b8_b7a3_094f_23d7),
@@ -3899,6 +4045,131 @@ mod tests {
             0
         );
         assert_eq!(conn.query_row("SELECT revision FROM profile_blocker_settings WHERE profile_id='00000000000000000000000001'", [], |r| r.get::<_,i64>(0)).unwrap(), 7);
+    }
+
+    #[test]
+    fn meta_v35_adds_an_empty_clipboard_history_that_holds_no_path_or_address() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply(&mut conn, &META[..34]).unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('appearance', 'dark')",
+            [],
+        )
+        .unwrap();
+        apply(&mut conn, &META[..35]).unwrap();
+        let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(one("PRAGMA user_version"), 35);
+        assert_eq!(one("SELECT count(*) FROM clipboard_history"), 0);
+        assert_eq!(
+            one("SELECT count(*) FROM settings WHERE key = 'appearance'"),
+            1
+        );
+        assert_eq!(
+            one("SELECT count(*) FROM sqlite_schema WHERE type = 'index'
+                 AND tbl_name = 'clipboard_history' AND name LIKE 'clipboard_history_%'"),
+            3
+        );
+        // Room is left under the bound every start checks the schema against.
+        assert!(one("SELECT count(*) FROM sqlite_schema") + 16 <= MAX_SCHEMA_OBJECTS);
+
+        let insert = |column: &str, value: &str| {
+            conn.execute(
+                &format!(
+                    "INSERT INTO clipboard_history (id, kind, text_content, text_preview,
+                         byte_size, content_hash, created_at, last_used_at, {column})
+                     VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'text', 'a', 'a', 1, ?1, 1, 1, ?2)"
+                ),
+                rusqlite::params!["0".repeat(64), value],
+            )
+        };
+        for (column, value) in [
+            ("source_kind", "elsewhere"),
+            ("source_app_exe", "C:\\Users\\me\\Code.exe"),
+            ("source_site_host", "github.com/me"),
+            ("source_site_host", "github.com?token=1"),
+            ("source_site_host", "me@github.com"),
+            ("image_path", "picture.png"),
+        ] {
+            assert!(insert(column, value).is_err(), "{column}={value}");
+        }
+        insert("source_site_host", "localhost:5173").unwrap();
+        // The same content is one row.
+        assert!(insert("source_site_host", "github.com").is_err());
+    }
+
+    #[test]
+    fn meta_v36_keeps_every_clipboard_entry_word_for_word_until_it_is_sealed() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply(&mut conn, &META[..35]).unwrap();
+        let (first, second) = ("0".repeat(64), "1".repeat(64));
+        let text = "  baris satu\r\nbaris dua ✓ \u{0}";
+        conn.execute(
+            "INSERT INTO clipboard_history (id, kind, text_content, text_preview, char_count,
+                 line_count, byte_size, content_hash, source_kind, source_app, source_app_exe,
+                 source_site_host, source_site_title, pinned, created_at, last_used_at)
+             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'text', ?1, 'baris satu', 26, 2, 28, ?2,
+                 'zephium', 'Zephium', 'a.exe', 'github.com', 'Judul', 1, 5, 9)",
+            rusqlite::params![text, first],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO clipboard_history (id, kind, image_path, thumb_path, width, height,
+                 byte_size, content_hash, created_at, last_used_at)
+             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAW', 'image', ?1 || '.png', ?1 || '.thumb.png',
+                 4, 3, 100, ?1, 7, 7)",
+            [&second],
+        )
+        .unwrap();
+        let entries = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id, kind, CAST(text_content AS TEXT), CAST(text_preview AS TEXT),
+                         image_path, thumb_path, width, height, char_count, line_count,
+                         byte_size, content_hash, source_kind, source_app, source_app_exe,
+                         source_site_host, source_site_title, pinned, created_at, last_used_at
+                     FROM clipboard_history ORDER BY id",
+                )
+                .unwrap();
+            let rows = statement
+                .query_map([], |row| (0..20).map(|at| row.get(at)).collect())
+                .unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        let before = entries(&conn);
+        assert_eq!(before.len(), 2);
+        apply(&mut conn, META).unwrap();
+        assert_eq!(entries(&conn), before);
+        let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(one("PRAGMA user_version"), 36);
+        assert_eq!(one("SELECT sum(sealed) FROM clipboard_history"), 0);
+        assert_eq!(one("SELECT count(*) FROM clipboard_key"), 0);
+        assert_eq!(
+            one("SELECT count(*) FROM sqlite_schema
+                 WHERE name = 'clipboard_history_plain' OR sql LIKE '%clipboard_history_plain%'"),
+            0
+        );
+        assert_eq!(
+            one("SELECT count(*) FROM sqlite_schema WHERE type = 'index'
+                 AND tbl_name = 'clipboard_history' AND name LIKE 'clipboard_history_%'"),
+            3
+        );
+        assert!(one("SELECT count(*) FROM sqlite_schema") + 16 <= MAX_SCHEMA_OBJECTS);
+        // The database knows a sealed picture by its name alone.
+        assert!(conn
+            .execute(
+                "UPDATE clipboard_history SET sealed = 1 WHERE kind = 'image'",
+                []
+            )
+            .is_err());
+        // One key, and never a second beside it.
+        let keep = |id: i64| {
+            conn.execute(
+                "INSERT INTO clipboard_key (id, kept) VALUES (?1, x'00')",
+                [id],
+            )
+        };
+        keep(1).unwrap();
+        assert!(keep(1).is_err() && keep(2).is_err());
     }
 
     #[test]

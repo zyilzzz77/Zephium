@@ -551,7 +551,7 @@ impl EngineHost {
         // Wry's callback is Send + Fn, not FnOnce. Contain duplicate callbacks
         // and retain exactly one owner without holding a lock across native work.
         let completion = Mutex::new(Some(delivery));
-        let _ = view.evaluate_script_with_callback(INSPECT, move |result| {
+        let _ = view.evaluate_passively(INSPECT, move |result| {
             let Some(delivery) = completion.lock().unwrap_or_else(|p| p.into_inner()).take() else {
                 return;
             };
@@ -675,7 +675,7 @@ impl EngineHost {
             return;
         }
         let completion = Mutex::new(Some(delivery));
-        let _ = view.evaluate_script_with_callback(&script, move |result| {
+        let _ = view.evaluate_passively(&script, move |result| {
             let Some(delivery) = completion.lock().unwrap_or_else(|p| p.into_inner()).take() else {
                 return;
             };

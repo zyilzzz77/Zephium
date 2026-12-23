@@ -23,6 +23,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   const ok = async () => ({ accepted: true, operation_id: null });
   return mockBindings({
     downloadIndicatorRects: async () => false,
+    prismPickerTab: async () => true,
     pagePermissionCardHost: async () => {},
     tabsBootstrap: async () => {},
     captionReplay: async () => {},

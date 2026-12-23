@@ -158,9 +158,10 @@ impl EngineHost {
             native.show(&state);
         }
         #[cfg(target_os = "windows")]
-        let _ = view
-            .view
-            .evaluate_script(&format!("window.__zephium_store_v1__?.show({state})"));
+        let _ = view.evaluate_passively(
+            &format!("window.__zephium_store_v1__?.show({state})"),
+            |_| {},
+        );
     }
 
     fn store_button_clicked(&mut self, id: ItemId, extension: &str) {
@@ -258,9 +259,8 @@ impl EngineHost {
             return;
         };
         let (permit, navigation) = (view.event_permit.clone(), view.navigation.clone());
-        let polled = view.view.evaluate_script_with_callback(
-            "window.__zephium_store_v1__?.poll() ?? ''",
-            move |result| {
+        let polled =
+            view.evaluate_passively("window.__zephium_store_v1__?.poll() ?? ''", move |result| {
                 let (permit, navigation) = (permit.clone(), navigation.clone());
                 let _ = super::try_with(move |host| {
                     let current = host.views.get(&id).is_some_and(|view| {
@@ -276,9 +276,8 @@ impl EngineHost {
                         host.store_button_polled(id, &result);
                     }
                 });
-            },
-        );
-        if polled.is_err() {
+            });
+        if !polled {
             self.schedule_store_button_poll(id);
         }
     }

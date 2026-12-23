@@ -94,6 +94,10 @@ export default defineConfig({
               new URL("../crates/zephium-engine/src/host/work_form_oracle.js", import.meta.url),
               "utf8",
             ),
+            smoothScrollRuntime: readFileSync(
+              new URL("../crates/zephium-engine/src/host/smooth_scroll.js", import.meta.url),
+              "utf8",
+            ),
             scrollRestoreRuntime: readFileSync(
               new URL("../crates/zephium-engine/src/host/scroll_restore.js", import.meta.url),
               "utf8",

@@ -119,6 +119,29 @@ pub fn set_chrome_text_scale(_scale: f64) {}
 #[cfg(not(target_os = "windows"))]
 pub fn set_reduce_motion(_reduce: bool) {}
 
+pub use host::smooth_scroll::SmoothScroll;
+
+#[cfg(target_os = "windows")]
+pub use host::clipboard::PageProcess;
+
+/// The smooth-scroll settings page views are built with.
+pub fn smooth_scroll() -> SmoothScroll {
+    host::smooth_scroll::current()
+}
+
+/// Keeps new settings for the views built from now on; true when they differ,
+/// and the open ones then need [`refresh_smooth_scroll`].
+pub fn set_smooth_scroll(settings: SmoothScroll) -> bool {
+    host::smooth_scroll::store(settings)
+}
+
+/// Brings the open pages to the current settings. Runs on the UI thread. Only
+/// Windows eases the wheel itself.
+pub fn refresh_smooth_scroll() {
+    #[cfg(target_os = "windows")]
+    let _ = host::try_with(host::EngineHost::refresh_smooth_scroll);
+}
+
 /// A chrome rectangle (logical CSS pixels) that must render above page views,
 /// such as the floating download indicator or its open list.
 #[derive(Clone, Copy, Debug)]
@@ -2220,6 +2243,23 @@ impl WebviewEngine {
         });
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = (tab, epoch, n, scroll);
+    }
+
+    /// Which of the open pages process `id` serves; `done` hears None when it
+    /// serves none of them, and is dropped unheard when the engine is gone.
+    #[cfg(target_os = "windows")]
+    pub fn page_process(&self, id: u32, done: impl FnOnce(Option<PageProcess>) + Send + 'static) {
+        let _ = self.run(move || {
+            let _ = host::try_with(move |host| done(host.page_process(id)));
+        });
+    }
+
+    /// Pastes the clipboard into page `tab`, where its caret is.
+    #[cfg(target_os = "windows")]
+    pub fn paste_into_page(&self, tab: ItemId, done: impl FnOnce(bool) + Send + 'static) {
+        let _ = self.run(move || {
+            let _ = host::try_with(move |host| host.paste_into_page(tab, Box::new(done)));
+        });
     }
 
     /// Shows, holds or removes the light along `tab`'s page edges that says

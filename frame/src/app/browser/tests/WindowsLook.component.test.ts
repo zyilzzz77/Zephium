@@ -26,6 +26,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     captionReplay: async () => {},
     downloadIndicatorRects: async () => false,
+    prismPickerTab: async () => true,
     airspaceCuts: async () => false,
     pagePermissionCardHost: async () => {},
     tabsBootstrap: async () => {},

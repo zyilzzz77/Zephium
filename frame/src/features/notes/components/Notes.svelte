@@ -5,6 +5,7 @@
   import { Delete02Icon, Note01Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
   import * as m from "$shared/i18n/messages";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   import NoteList from "./NoteList.svelte";
   import NoteView from "./NoteView.svelte";
   import NoteNotice from "./NoteNotice.svelte";
@@ -30,7 +31,7 @@
 <div class="notes" data-view={open ? "note" : "list"} data-note-bounds>
   {#if session.note}
     {#key session.note.version}
-      <div class="note-scroll" bind:this={scroll} use:enter={direction}>
+      <div class="note-scroll" bind:this={scroll} use:enter={direction} use:smoothScroll>
         <NoteView {session} density="panel" autofocus />
       </div>
     {/key}

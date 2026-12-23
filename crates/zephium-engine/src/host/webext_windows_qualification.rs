@@ -26,9 +26,9 @@ fn live_token() -> Arc<AtomicBool> {
     TOKENS.with(|tokens| tokens.borrow_mut().push(token.clone()));
     token
 }
-struct Host(HWND);
+pub(super) struct Host(pub(super) HWND);
 impl Host {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // SAFETY: process-lifetime class and UI-apartment window procedure.
         unsafe {
             let module = GetModuleHandleW(None).unwrap();
@@ -78,7 +78,7 @@ impl Drop for Host {
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe { DefWindowProcW(hwnd, message, wp, lp) }
 }
-fn pump() {
+pub(super) fn pump() {
     TASKS.with(|tasks| {
         while let Some(task) = tasks.borrow().as_ref().and_then(|rx| rx.try_recv().ok()) {
             task();
@@ -95,14 +95,14 @@ fn pump() {
     }
 }
 #[track_caller]
-fn until(mut condition: impl FnMut() -> bool, seconds: u64) {
+pub(super) fn until(mut condition: impl FnMut() -> bool, seconds: u64) {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while !condition() {
         assert!(Instant::now() < deadline, "native qualification timed out");
         pump();
     }
 }
-fn evaluate(view: &WebView, script: &str) -> Value {
+pub(super) fn evaluate(view: &WebView, script: &str) -> Value {
     let (tx, rx) = mpsc::channel();
     view.evaluate_script_with_callback(script, move |value| {
         let _ = tx.send(serde_json::from_str(&value).unwrap_or(Value::Null));
@@ -1152,18 +1152,19 @@ fn native_windows_store_button_probe() {
             "({ bridge: typeof window.__zephium_store_v1__, ready: document.readyState, url: location.href })",
         );
         if state["bridge"] == "object" && state["ready"] == "complete" {
-            let _ = view.evaluate_script(
+            use wry::WebViewExtWindows as _;
+            assert!(crate::platform::imp::evaluate_passively(
+                &view.webview(),
                 "window.__zephium_store_v1__?.show({ id: 'ddkjiahejlhfcafbddmgiahcphecmpfh', kind: 'add', label: 'Add to Zephium' })",
-            );
+                |_| {},
+            ));
             pump();
             pump();
             report = evaluate(
                 &view,
                 r#"(() => {
                   const host = document.querySelector('[data-zephium-store]');
-                  const anchor = [...document.querySelectorAll('[jscontroller="ri2s0b"]')]
-                    .find((node) => node.getClientRects().length > 0);
-                  const native = anchor?.firstElementChild;
+                  const native = document.querySelector('[data-zephium-native]');
                   return {
                     url: location.href,
                     title: document.title,
@@ -1231,7 +1232,7 @@ fn native_windows_scroll_probe() {
         );
         out.flatten()
     };
-    let probe = |name: &str, args: &str, script: Option<&str>| {
+    let probe = |name: &str, args: &str, script: Option<&str>, motion: &str| {
         let window = Host::new();
         unsafe {
             let _ = ShowWindow(window.0, SW_SHOWNOACTIVATE);
@@ -1252,12 +1253,20 @@ fn native_windows_scroll_probe() {
         }
         let view = builder.build(&window).unwrap();
         until(|| evaluate(&view, "document.readyState") == "complete", 10);
+        // The curve is what is measured, whatever this desktop asks of motion.
+        let _ = call(
+            &view,
+            "Emulation.setEmulatedMedia",
+            serde_json::json!({"features":[{"name":"prefers-reduced-motion","value":motion}]}),
+        );
         pump();
         evaluate(
             &view,
             r#"(function(){
               window.__samples = [];
               window.__sampling = true;
+              window.__wheels = [];
+              addEventListener('wheel', e => window.__wheels.push([e.deltaX, e.deltaY, e.wheelDeltaY, e.deltaMode, e.defaultPrevented]), { passive: true });
               const t0 = performance.now();
               function tick(t) {
                 window.__samples.push([Math.round(t - t0), window.scrollY]);
@@ -1310,29 +1319,42 @@ fn native_windows_scroll_probe() {
                 "sample_count": rows.len(),
             });
         }
-        println!("SCROLL_PROBE {name} args={args:?} summary={summary}");
+        let input = evaluate(
+            &view,
+            "({ wheels: window.__wheels, scale: devicePixelRatio, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches })",
+        );
+        println!("SCROLL_PROBE {name} args={args:?} summary={summary} input={input}");
         drop(view);
         let _ = std::fs::remove_dir_all(&root);
         summary
     };
     let current = crate::network::browser_arguments();
-    let _ = probe("current", &current, None);
+    let _ = probe("current", &current, None, "no-preference");
     let _ = probe(
         "wsp",
         &format!("{current} --enable-features=WindowsScrollingPersonality"),
         None,
+        "no-preference",
     );
     let _ = probe(
         "smooth",
         &format!("{current} --enable-smooth-scrolling"),
         None,
+        "no-preference",
     );
     let _ = probe(
         "disabled",
         &format!("{current} --disable-smooth-scrolling"),
         None,
+        "no-preference",
     );
-    let zephium = probe("zephium", &current, Some(include_str!("smooth_scroll.js")));
+    let script = super::super::smooth_scroll::script(crate::SmoothScroll::DEFAULT);
+    let reduced = probe("reduced", &current, Some(&script), "reduce");
+    assert!(
+        reduced["final_y"].as_f64().unwrap_or(0.0) > 100.0,
+        "reduced motion keeps the browser's own step: {reduced}"
+    );
+    let zephium = probe("zephium", &current, Some(&script), "no-preference");
     assert!(
         zephium["distinct_steps"].as_i64().unwrap_or(0) >= 3,
         "smooth scroll script did not animate the wheel notch: {zephium}"

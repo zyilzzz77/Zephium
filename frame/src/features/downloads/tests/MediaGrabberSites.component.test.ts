@@ -15,7 +15,9 @@ type Media = {
   blocked: string | null;
 };
 type Drained = { media: Media[]; intents: { kind: string; media: Media }[] };
-type Grabber = { drain: (show: boolean, search?: boolean, web?: boolean) => string };
+type Asked = [show: boolean, search?: boolean, web?: boolean];
+type Installed = { drain: (token: string, ...asked: Asked) => string };
+type Grabber = { drain: (...asked: Asked) => string };
 
 let counter = 0;
 const live: Grabber[] = [];
@@ -25,10 +27,12 @@ function install(href: string): Grabber {
   const key = `__zephium_mg_sites_${counter}`;
   const source = inject("mediaGrabberRuntime")
     .replace("__ZEPHIUM_MG_KEY__", key)
+    .replace("__ZEPHIUM_MG_TOKEN__", key)
     .replace("/*__ZEPHIUM_MG_PAGE__*/ null", JSON.stringify(href))
     .replace("if (globalThis.top !== globalThis) return;", "");
   Function(source)();
-  const grabber = (globalThis as unknown as Record<string, Grabber>)[key]!;
+  const installed = (globalThis as unknown as Record<string, Installed>)[key]!;
+  const grabber: Grabber = { drain: (...asked) => installed.drain(key, ...asked) };
   live.push(grabber);
   return grabber;
 }
@@ -52,7 +56,11 @@ const floating = () =>
   document.querySelector<HTMLElement>(
     "zephium-media-grabber[data-on], zephium-image-grabber[data-image-on]",
   );
-const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+/** Points at `target`, and gives the script its turn to look. */
+async function hover(target: Element) {
+  await userEvent.hover(target);
+  await new Promise((done) => setTimeout(done, 150));
+}
 
 async function press(grabber: Grabber, button: HTMLElement) {
   await userEvent.click(button);
@@ -168,8 +176,7 @@ test("Reddit: every slide of a gallery is found, loaded or still waiting", async
   drain(grabber);
   expect(buttons(post.shadowRoot!)).toHaveLength(1);
   // Its row carries the button: nothing floats over the post.
-  await userEvent.hover(post);
-  await frame();
+  await hover(post);
   expect(floating()).toBeNull();
   const { media } = await press(grabber, buttons(post.shadowRoot!)[0]!);
   expect(media).toMatchObject({
@@ -191,8 +198,7 @@ test("Reddit: a video names its post; one without a row still gets the floating 
     '<shreddit-player style="display:block;width:360px;height:240px"></shreddit-player>';
   const post = redditPost('post-type="video"', player, false);
   drain(grabber);
-  await userEvent.hover(post);
-  await frame();
+  await hover(post);
   const { media } = await press(grabber, floating()!);
   expect(media).toMatchObject({
     url: "https://www.reddit.com/r/pics/comments/1abcde/my_cat/",
@@ -236,15 +242,14 @@ test("Facebook: a feed video has one button, in its row or floating, never both"
   const link = '<a href="/reel/2282986745765292/?x=1">reel</a>';
   const post = mount(`<div role="article" aria-posinset="1">${link}${player}${FB_ROW}</div>`);
   drain(grabber);
-  await userEvent.hover(post.querySelector("video")!);
-  await frame();
+  await hover(post.querySelector("video")!);
   expect(buttons()).toHaveLength(1);
   expect(floating()).toBeNull();
   const { media } = await press(grabber, buttons()[0]!);
   expect(media.url).toContain("/reel/2282986745765292/");
   post.remove();
   mount(`<div role="article" aria-posinset="2">${link}${player}</div>`);
-  await userEvent.hover(document.querySelector("video")!);
+  await hover(document.querySelector("video")!);
   drain(grabber);
   expect(buttons()).toHaveLength(0);
   expect(floating()).not.toBeNull();
@@ -304,8 +309,7 @@ const DATA = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3
 
 async function pressImage(grabber: Grabber, target: Element, on = searches) {
   drain(grabber, on);
-  await userEvent.hover(target);
-  await frame();
+  await hover(target);
   const own = floating();
   expect(own).not.toBeNull();
   await userEvent.click(own!);
@@ -322,8 +326,7 @@ test("Google Images: the address is read when pressed, not when the tile was dra
   );
   (holder.firstElementChild as HTMLElement).style.position = "relative";
   drain(grabber, searches);
-  await userEvent.hover(holder.querySelector("a")!);
-  await frame();
+  await hover(holder.querySelector("a")!);
   // Google fills the link in only now.
   const file = "https://media.example.com/a/mountain.jpg?s=612";
   holder.querySelector("a")!.href = `/imgres?imgurl=${encodeURIComponent(file)}&imgrefurl=x`;
@@ -371,22 +374,19 @@ test("images follow their two settings, and small ones are left alone", async ()
   const search = install(GOOGLE);
   const holder = mount(img("https://photos.example.com/full.jpg"));
   drain(search);
-  await userEvent.hover(holder.querySelector("img")!);
-  await frame();
+  await hover(holder.querySelector("img")!);
   expect(floating()).toBeNull();
   search.drain(false);
 
   const page = install("https://example.com/gallery");
   drain(page, searches);
-  await userEvent.hover(holder.querySelector("img")!);
-  await frame();
+  await hover(holder.querySelector("img")!);
   expect(floating()).toBeNull();
   const media = await pressImage(page, holder.querySelector("img")!, everywhere);
   expect(media.images).toEqual(["https://photos.example.com/full.jpg"]);
 
   holder.innerHTML = img("https://photos.example.com/icon.png", "", 60);
   drain(page, everywhere);
-  await userEvent.hover(holder.querySelector("img")!);
-  await frame();
+  await hover(holder.querySelector("img")!);
   expect(floating()).toBeNull();
 });

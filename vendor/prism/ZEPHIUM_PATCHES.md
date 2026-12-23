@@ -82,19 +82,35 @@ Files a web page names (`public::tests`, `filename::tests` and
 
 - `prism-engine/src/public.rs`: `PublicOnly` holds one download to public
   `https` addresses: the first request, every redirect, a stored redirect
-  target, and what a host name resolves to. A proxy's own name is not held to
-  it, and with a proxy that resolves names itself only the address can be
-  checked. `198.18.0.0/15` passes, as VPN clients answer DNS with it.
+  target, and what a host name resolves to. The resolver hands the client only
+  the addresses that passed, so a name that answers differently the next time
+  (DNS rebinding) is judged again and never connected to unchecked. Loopback,
+  private, link-local, site-local, documentation and protocol ranges are
+  refused, also written as IPv4-mapped, IPv4-compatible, NAT64 or 6to4 IPv6. A
+  proxy's own name is not held to it, and with a proxy that resolves names
+  itself only the address can be checked. `198.18.0.0/15` passes, as VPN
+  clients answer DNS with it.
 - `prism-engine/src/request.rs`: `DownloadRequest::public_only` turns that on
   and `DownloadRequest::page_file` (`PageFile::Image` or `Video`) refuses an
   answer of another type with `EngineError::WebPage`; both are off by default,
   so a download the person starts still reaches a local server.
 - `prism-engine/src/http/{client,download,fetcher,mod}.rs`, `error.rs`,
   `lib.rs`: the guard and the type check at the client and the first answer,
-  and `EngineError::NotPublic`. `small.rs` and `media/mod.rs` only name the
-  new client field.
+  and `EngineError::NotPublic`. `small.rs` holds a small file to it as well;
+  `media/mod.rs` only names the new client field.
 - `prism-engine/src/filename.rs`: `with_media_type` gives such a file the
   extension of the type the server names.
+
+What signs a download in stays with its origin (`headers_and_sources` in
+`http/mod.rs`, `credentials_never_leave_the_origin_they_were_given_for` in
+`tests/http.rs`). A redirect to another scheme, host or port loses
+`Authorization`, `Cookie`, `Cookie2` and `Proxy-Authorization` in reqwest:
+
+- `prism-engine/src/http/{fetcher,mod}.rs`: a request made straight to a stored
+  redirect target loses the same four (upstream dropped the first two), and a
+  `Proxy-Authorization` header given with a request is never sent.
+- `prism-testserver/src/server.rs`: the request log says whether that header
+  arrived.
 
 Enforced by the Zephium adapter (`crates/zephium-prism`), not patched here:
 

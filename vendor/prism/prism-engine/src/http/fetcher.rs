@@ -166,8 +166,7 @@ impl HttpFetcher {
         if !own_site {
             // A redirect target on another server (a CDN's signed link) doesn't get the site's
             // credentials, the same as the redirect itself (reqwest drops them across sites).
-            headers.remove(header::AUTHORIZATION);
-            headers.remove(header::COOKIE);
+            crate::http::drop_credentials(&mut headers);
         }
         if self.ctx.own_name.load(Ordering::Relaxed) {
             headers.insert(header::USER_AGENT, HeaderValue::from_static(OWN_NAME));

@@ -1568,6 +1568,12 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "clipboard_windows_qualification.rs"]
+mod clipboard_qualification;
+#[cfg(test)]
+#[path = "media_grabber_windows_qualification.rs"]
+mod media_grabber_qualification;
+#[cfg(test)]
 #[path = "webext_windows_qualification.rs"]
 mod qualification;
 

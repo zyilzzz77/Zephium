@@ -2,12 +2,17 @@
 
 mod actor;
 mod bounded_json;
+mod clipboard_files;
+pub use clipboard_files::ClipboardFiles;
+mod contained;
+pub use contained::read_contained;
 mod essentials;
 mod hub;
 pub use hub::autofill::{
     form_entry_dedup_hash, StoredCardRecord, StoredFormEntryRecord, StoredLoginRecord,
     StoredNeverSaveRecord, UpsertCardInput, UpsertFormEntryInput, UpsertLoginInput,
 };
+pub use hub::clipboard;
 pub use hub::media::{admit as admit_media, MediaAdmissionError, MediaStore};
 pub use hub::profile_avatars::prepare_avatar_photo;
 mod legacy;
@@ -19,7 +24,8 @@ pub use window_frame::{WindowFrame, WindowMonitor, WindowRect};
 mod windows_file_identity;
 
 pub use actor::{
-    AutofillStoreCall, AutofillStoreReply, PrismStoreCall, PrismStoreReply, SqliteStore,
+    AutofillStoreCall, AutofillStoreReply, ClipboardStoreCall, ClipboardStoreReply, PrismStoreCall,
+    PrismStoreReply, SqliteStore,
 };
 pub use hub::prism_downloads::PrismJobRecord;
 #[cfg(all(windows, feature = "work-execution"))]

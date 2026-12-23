@@ -4,6 +4,7 @@
   import { Add01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
   import Icon from "$shared/ui/Icon";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   import type { SidebarEntry } from "../lib/sidebar-model";
   import TabList from "./TabList.svelte";
   import TabSelectionBar from "./TabSelectionBar.svelte";
@@ -104,6 +105,7 @@
       data-tabs-drop
       data-under-panel
       use:rememberScroll={`${tabs.profile()?.id}/${tabs.activeSpaceId()}/tabs`}
+      use:smoothScroll
       class="tab-scroller scroll-edges"
       data-glide-scroller
       {...backgroundClick}

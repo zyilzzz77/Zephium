@@ -353,3 +353,71 @@ fn going_back_from_a_page_in_front_returns_to_browse_first() {
     assert!(!shell.private_shown());
     assert_eq!(active_id(&screen), regular);
 }
+
+#[test]
+fn the_window_context_names_a_regular_page_and_never_a_private_one() {
+    let (mut shell, _engine, screen, _store) = browsed();
+    let regular = active_id(&screen);
+    navigate_and_commit(&mut shell, regular, "https://example.com/a?token=1");
+    let context = shell.window_context().unwrap();
+    assert!(!context.private_open && !context.private_shown && !context.private_recent);
+    assert_eq!(context.tab, Some(regular));
+    let page = context.page.unwrap();
+    assert_eq!(page.url, "https://example.com/a?token=1");
+    assert_eq!(
+        Some(page.storage_profile),
+        shell.storage_profile_of_item(regular)
+    );
+
+    // One of the browser's own pages covers the webpage.
+    shell.handle(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    let context = shell.window_context().unwrap();
+    assert_eq!(context.own_page, Some("settings"));
+    assert_eq!((context.tab, context.page), (None, None));
+    shell.handle(Command::ShowBrowserPage(None));
+
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let private = active_id(&screen);
+    navigate_and_commit(&mut shell, private, "https://secret.example/");
+    let context = shell.window_context().unwrap();
+    assert!(context.private_open && context.private_shown);
+    assert_eq!((context.tab, context.page), (Some(private), None));
+
+    // Set aside, the private window still exists, and was just left.
+    shell.handle(Command::Run("window.showRegular".into()));
+    let context = shell.window_context().unwrap();
+    assert!(context.private_open && !context.private_shown && context.private_recent);
+    assert_eq!(
+        context.page.map(|page| page.url).as_deref(),
+        Some("https://example.com/a?token=1")
+    );
+}
+
+#[test]
+fn private_tabs_count_as_just_left_for_a_moment_however_they_were_left() {
+    let ago =
+        |seconds| std::time::Instant::now().checked_sub(std::time::Duration::from_secs(seconds));
+    let recent = |shell: &Shell| shell.window_context().unwrap().private_recent;
+    let (mut shell, _engine, screen, _store) = browsed();
+    // To and fro, as fast as it goes: never a moment without the mark.
+    shell.handle(Command::Run("window.newPrivate".into()));
+    for _ in 0..5 {
+        assert!(recent(&shell));
+        shell.handle(Command::Run("window.showRegular".into()));
+        assert!(recent(&shell));
+        shell.handle(Command::Run("window.newPrivate".into()));
+    }
+    shell.handle(Command::Run("window.showRegular".into()));
+    shell.private_left = ago(10);
+    assert!(!recent(&shell));
+
+    // Closing the last private tab ends the session, and says the same.
+    shell.handle(Command::Run("window.newPrivate".into()));
+    shell.private_left = ago(10);
+    while shell.private_shown() {
+        let tab = active_id(&screen);
+        shell.handle(Command::Close(tab));
+    }
+    let context = shell.window_context().unwrap();
+    assert!(!context.private_open && context.private_recent);
+}

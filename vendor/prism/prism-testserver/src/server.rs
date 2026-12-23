@@ -65,6 +65,8 @@ pub struct RequestLog {
     pub accept_encoding: Option<String>,
     /// Whether an `Authorization` header was present.
     pub authorization: bool,
+    /// Zephium patch: whether a `Proxy-Authorization` header was present.
+    pub proxy_authorization: bool,
 }
 
 /// Snapshot of server statistics.
@@ -357,6 +359,7 @@ async fn handle(
         referer: header_str(&req, header::REFERER),
         accept_encoding: header_str(&req, header::ACCEPT_ENCODING),
         authorization: req.headers().contains_key(header::AUTHORIZATION),
+        proxy_authorization: req.headers().contains_key(header::PROXY_AUTHORIZATION),
     });
     let path = req.uri().path().to_string();
     let query: HashMap<String, String> = req

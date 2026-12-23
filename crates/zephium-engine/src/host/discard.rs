@@ -474,13 +474,12 @@ impl EngineHost {
             let weak = std::sync::Arc::downgrade(&state);
             let failure = self.native_terminal_failure.clone();
             let started = self.views.get(&id).is_some_and(|view| {
-                view.evaluate_script_with_callback(script, move |result| {
+                view.evaluate_passively(script, move |result| {
                     if let Some(state) = weak.upgrade() {
                         let report = windows_report(&result, &state.url);
                         queue_windows_final(state, report, failure.clone());
                     }
                 })
-                .is_ok()
             });
             if !started {
                 state.finish(self, Err(DiscardRefusal::Unreadable));
@@ -769,7 +768,10 @@ impl EngineHost {
         }
         if let Some(view) = self.views.get(&id) {
             let ScrollPosition { left, top } = saved.position;
-            let _ = view.evaluate_script(&super::scripts::scroll_restore_script(left, top));
+            // It gives way to a person already using the page, so it must not
+            // look like one itself.
+            let script = super::scripts::scroll_restore_script(left, top);
+            let _ = view.evaluate_passively(&script, |_| {});
         }
     }
 
@@ -795,19 +797,18 @@ impl EngineHost {
             return;
         };
         let (permit, navigation, sink) = (permit.clone(), navigation.clone(), self.sink.clone());
-        let _ =
-            view.evaluate_script_with_callback(super::scripts::OPENER_QUERY_JS, move |result| {
-                if navigation.is_current(epoch) {
-                    // Only an exact "no" frees the pages; silence keeps them.
-                    permit.emit(
-                        &sink,
-                        EngineEvent::OpenerObserved {
-                            id,
-                            linked: result != "false",
-                        },
-                    );
-                }
-            });
+        let _ = view.evaluate_passively(super::scripts::OPENER_QUERY_JS, move |result| {
+            if navigation.is_current(epoch) {
+                // Only an exact "no" frees the pages; silence keeps them.
+                permit.emit(
+                    &sink,
+                    EngineEvent::OpenerObserved {
+                        id,
+                        linked: result != "false",
+                    },
+                );
+            }
+        });
     }
 
     pub(crate) fn close_for_discard(&mut self, id: ItemId) {
@@ -1198,7 +1199,7 @@ impl EngineHost {
         let script = self.windows_top_script(id);
         #[cfg(not(target_os = "windows"))]
         let script = DISCARD_SAFETY_QUERY_JS;
-        let _ = view.evaluate_script_with_callback(script, move |result| {
+        let _ = view.evaluate_passively(script, move |result| {
             // Callback completion can race focus-driven navigation or close.
             // Do not reinterpret a report from the old document under a new
             // same-id view/navigation; the shell timeout is fail-closed.
@@ -1904,18 +1905,14 @@ impl EngineHost {
             }
             let weak = std::sync::Arc::downgrade(&attempt);
             let started = self.views.get(&id).is_some_and(|view| {
-                view.evaluate_script_with_callback(
-                    super::scripts::SUSPEND_ACTIVITY_QUERY_JS,
-                    move |result| {
-                        if let Some(attempt) = weak.upgrade() {
-                            let safe = renderer_report_allows_discard(&result);
-                            let _ = with_suspend_result(id, move |host| {
-                                host.on_suspend_preflight(id, attempt, safe)
-                            });
-                        }
-                    },
-                )
-                .is_ok()
+                view.evaluate_passively(super::scripts::SUSPEND_ACTIVITY_QUERY_JS, move |result| {
+                    if let Some(attempt) = weak.upgrade() {
+                        let safe = renderer_report_allows_discard(&result);
+                        let _ = with_suspend_result(id, move |host| {
+                            host.on_suspend_preflight(id, attempt, safe)
+                        });
+                    }
+                })
             });
             if !started {
                 self.suspending.remove(&id);

@@ -1,7 +1,8 @@
 import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
+import { IS_WINDOWS } from "$shared/platform";
 import { preferences } from "$domain/preferences";
 import AppearanceStage from "./AppearanceStage.svelte";
 
@@ -182,3 +183,58 @@ test("the mode pictures fit a narrow window", async () => {
   await settle();
   await page.screenshot({ path: `${shots}/mode-gruvbox-system-narrow.png` });
 });
+
+test.runIf(IS_WINDOWS)(
+  "smooth scrolling is a switch and a slider that Reduce motion overrides",
+  async () => {
+    await page.viewport(1100, 1200);
+    native.settings = { appearance: "dark" };
+    await preferences.init();
+    const screen = await render(AppearanceStage);
+    const toggle = screen.getByRole("switch", { name: "Smooth scrolling" });
+    const slider = screen.getByRole("slider", { name: "Scroll smoothness" });
+    await expect.element(toggle).toBeChecked();
+    await expect.element(slider).toHaveAttribute("aria-valuenow", "85");
+    expect(slider.element().closest(".slider")!.getBoundingClientRect().width).toBe(240);
+    (slider.element() as HTMLElement).focus();
+    await userEvent.keyboard("{End}");
+    await expect.poll(() => native.settings["ui.smooth-scroll-intensity"]).toBe("100");
+
+    await screen.getByRole("switch", { name: "Reduce motion" }).click();
+    await expect.poll(() => native.settings["ui.reduce-motion"]).toBe("true");
+    await expect.element(toggle).toBeDisabled();
+    await expect
+      .element(screen.getByText("Reduce motion is on, so scrolling is not eased."))
+      .toBeVisible();
+  },
+);
+
+test.runIf(IS_WINDOWS)(
+  "Windows without animation effects is why scrolling is not eased",
+  async () => {
+    const session = cdp() as unknown as {
+      send(method: string, params: Record<string, unknown>): Promise<unknown>;
+    };
+    const motion = (value: string) =>
+      session.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value }],
+      });
+    native.settings = { appearance: "dark" };
+    await preferences.init();
+    const screen = await render(AppearanceStage);
+    const toggle = screen.getByRole("switch", { name: "Smooth scrolling" });
+    await expect.element(toggle).toBeEnabled();
+    await motion("reduce");
+    try {
+      await expect
+        .element(
+          screen.getByText("Animation effects are off in Windows settings", { exact: false }),
+        )
+        .toBeVisible();
+      await expect.element(toggle).toBeDisabled();
+    } finally {
+      await motion("no-preference");
+    }
+    await expect.element(toggle).toBeEnabled();
+  },
+);

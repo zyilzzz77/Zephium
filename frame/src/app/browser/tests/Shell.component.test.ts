@@ -40,6 +40,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     addressComplete: async () => ({ status: "ok" as const, data: null }),
     captionReplay: async () => {},
     downloadIndicatorRects: async () => false,
+    prismPickerTab: async () => true,
     airspaceCuts: async () => false,
     pagePermissionCardHost: async () => {},
     settingGet: async () => null,

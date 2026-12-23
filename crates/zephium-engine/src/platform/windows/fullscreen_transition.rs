@@ -5,7 +5,6 @@ use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use webview2_com::ExecuteScriptCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
 
 use windows::core::{BOOL, PCWSTR};
@@ -20,6 +19,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use super::evaluate_passively;
 use crate::fullscreen::{window_settled, ScreenRect, WindowPlacement};
 
 thread_local! {
@@ -295,31 +295,28 @@ fn sample_page(owner: &Rc<RefCell<State>>) {
         || (unsafe { GetClientRect(parent, &mut client) }.is_ok()
             && bounds.right - bounds.left == client.right
             && bounds.bottom - bounds.top == client.bottom);
-    let done = ExecuteScriptCompletedHandler::create(Box::new(move |status, reply| {
+    // Asked as nobody's click: a page someone has just left fullscreen with
+    // Esc could otherwise go straight back.
+    let done = move |reply: Option<String>| {
         if let Some(owner) = weak.upgrade() {
             let mut state = owner.borrow_mut();
             state.pending = false;
             if state.cover.is_none() || epoch != state.epoch {
-                return Ok(());
+                return;
             }
-            let valid = status.is_ok() && covers_window && sample_matches(&reply, bounds, entering);
+            let reply =
+                reply.filter(|reply| covers_window && sample_matches(reply, bounds, entering));
             let now = Instant::now();
-            if !valid || state.sample.as_deref() != Some(&reply) {
-                state.sample = valid.then_some(reply);
+            if reply.is_none() || state.sample != reply {
+                state.sample = reply;
                 state.stable = now;
                 state.page_ready = false;
             } else {
                 state.page_ready = now.duration_since(state.stable) >= PAGE_SETTLE;
             }
         }
-        Ok(())
-    }));
-    if core
-        .and_then(|core| unsafe {
-            core.ExecuteScript(&windows::core::HSTRING::from(SAMPLE), &done)
-        })
-        .is_err()
-    {
+    };
+    if !core.is_ok_and(|core| evaluate_passively(&core, SAMPLE, done)) {
         owner.borrow_mut().pending = false;
     }
 }

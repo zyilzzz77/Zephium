@@ -223,7 +223,7 @@ mod supported {
                 return;
             };
             let pending = Mutex::new(Some(pull));
-            let _ = view.evaluate_script_with_callback(&script, move |result| {
+            let _ = view.evaluate_passively(&script, move |result| {
                 let Some(pull) = pending.lock().unwrap_or_else(|p| p.into_inner()).take() else {
                     return;
                 };

@@ -238,10 +238,14 @@ impl Shell {
         if page.is_none() && self.active_browser_page().is_some() {
             // Extensions opened from Settings returns there instead of
             // falling through to the webpage behind its browser-owned tab.
-            if self.active_browser_page() == Some(crate::BrowserPage::Extensions)
-                && self.browser_extensions_return == Some(crate::BrowserPage::Settings)
-            {
-                self.browser_extensions_return = None;
+            // That is Back's meaning alone: a command waiting for the page to
+            // close decides for itself what the window shows next.
+            let back_to_settings = self.active_browser_page()
+                == Some(crate::BrowserPage::Extensions)
+                && self.browser_extensions_return.take() == Some(crate::BrowserPage::Settings);
+            if self.browser_after_return.is_some() {
+                self.browser_page_after_return = None;
+            } else if back_to_settings {
                 let fallback = self.extensions_return_tab();
                 self.browser_after_return =
                     Some(Box::new(fallback.map_or(Command::Open, Command::Activate)));

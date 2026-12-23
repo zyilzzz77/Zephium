@@ -1591,12 +1591,14 @@ impl EngineHost {
             super::autofill::AutofillSlot::default()
         };
         #[cfg(target_os = "windows")]
-        let media_grab_slot = if !matches!(partition, Partition::Ephemeral(_)) {
-            let (slot, script) = super::media_grabber::MediaGrabSlot::new_enabled();
-            builder = builder.with_initialization_script_for_main_only(&script, true);
-            slot
-        } else {
-            super::media_grabber::MediaGrabSlot::default()
+        let media_grab_slot = match super::media_grabber::MediaGrabSlot::new_enabled()
+            .filter(|_| !matches!(partition, Partition::Ephemeral(_)))
+        {
+            Some((slot, script)) => {
+                builder = builder.with_initialization_script_for_main_only(&script, true);
+                slot
+            }
+            None => super::media_grabber::MediaGrabSlot::default(),
         };
         #[cfg(target_os = "windows")]
         {
@@ -1735,11 +1737,19 @@ impl EngineHost {
                         }
                     });
             }
+            // Once is enough for as long as its browser process runs, and
+            // before the first page of a profile that has yet to hear of it.
+            let new_process = cached_environment.is_none();
+            let players = self.players_allowed.insert(partition.profile()) || new_process;
             if let Some(environment) = cached_environment {
                 builder = builder.with_environment(environment);
             }
-            builder = builder
-                .with_controller_initialization_hook(|_, core| crate::reputation::configure(core));
+            builder = builder.with_controller_initialization_hook(move |_, core| {
+                if players {
+                    super::site_permissions::allow_players(core);
+                }
+                crate::reputation::configure(core)
+            });
             if let Some(startup) = extension_startup {
                 builder = builder.with_browser_extension_startup_gate(move |environment, core| {
                     startup.authenticate(environment, core)
@@ -2990,6 +3000,8 @@ impl EngineHost {
             request_witness,
             #[cfg(target_os = "windows")]
             scriptlet,
+            #[cfg(target_os = "windows")]
+            smooth_scroll: Default::default(),
             #[cfg(target_os = "windows")]
             extension_window: Cell::new(None),
             #[cfg(target_os = "windows")]

@@ -1,21 +1,19 @@
-// Host-owned smooth wheel scrolling for page views. Discrete mouse-wheel
-// notches scroll a little slower than Chromium's default and ease out over
-// roughly 400 ms, matching the calmer feel of Firefox/Zen. Trackpad and
-// horizontal gestures keep their native scrolling, and pages that handle the
-// wheel themselves (they call preventDefault first) are left alone.
+// Host-owned smooth wheel scrolling for page views. A mouse-wheel notch moves
+// a little less than Chromium's default step and eases out, as Firefox and Zen
+// do. The person's settings replace the marked null and may change while the
+// page is open. Everything uncertain stays native: trackpads, high-resolution
+// wheels, horizontal and zoom gestures, snapping scrollers, and pages that
+// handle the wheel themselves (they call preventDefault first).
 (function () {
   'use strict';
   var key = '__zephium_smooth_scroll_v1__';
   if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
-  try {
-    Object.defineProperty(globalThis, key, { value: true });
-  } catch (_) {
-    return;
-  }
 
   var WHEEL_SPEED = 0.55;
-  var EASE_TAU_MS = 90;
-  var DISCRETE_THRESHOLD = 50;
+  // One detent of a wheel in the legacy delta, before display scale and zoom.
+  var NOTCH = 120;
+  // Events closer together than this belong to one gesture.
+  var GESTURE_MS = 200;
   var MAX_FRAME_MS = 33;
   var STOP_PX = 0.4;
 
@@ -31,6 +29,32 @@
   var clientHeightGetter = getOwnPropertyDescriptor(elementProto, 'clientHeight').get;
   var scrollingElementGetter = getOwnPropertyDescriptor(Document.prototype, 'scrollingElement').get;
   var addEventListener = EventTarget.prototype.addEventListener;
+  var systemReduces = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  var enabled = true;
+  var easeMs = 98;
+
+  // `next` is { enabled, reduceMotion, intensity } with intensity 0 to 100.
+  function configure(next) {
+    if (!next || typeof next !== 'object') return;
+    var intensity = Number(next.intensity);
+    if (!(intensity >= 0 && intensity <= 100)) intensity = 85;
+    easeMs = 30 + 80 * (intensity / 100);
+    enabled = next.enabled === true && next.reduceMotion !== true;
+    if (!enabled) stop();
+    // Frames of the same site hear it now; others when they next load.
+    for (var i = 0; i < window.length; i++) {
+      try {
+        window[i][key].configure(next);
+      } catch (_) {}
+    }
+  }
+
+  try {
+    Object.defineProperty(globalThis, key, { value: Object.freeze({ configure: configure }) });
+  } catch (_) {
+    return;
+  }
 
   function scrollingElement() {
     try {
@@ -74,13 +98,17 @@
     }
   }
 
-  function isScrollable(el, root) {
-    if (el === root) return true;
-    var style = styleOf(el);
-    if (!style) return false;
-    var overflowY = style.overflowY;
-    if (overflowY !== 'auto' && overflowY !== 'scroll' && overflowY !== 'overlay') return false;
-    return maxTop(el) > 1;
+  // The document scrolls by what <html> says, or <body> when <html> says
+  // nothing. Script can still move a page locked behind a dialog, so the lock
+  // has to be read rather than discovered.
+  function pageLocked() {
+    var html = document.documentElement ? styleOf(document.documentElement) : null;
+    var overflow = html ? html.overflowY : 'visible';
+    if (overflow === 'visible' && document.body) {
+      var body = styleOf(document.body);
+      overflow = body ? body.overflowY : 'visible';
+    }
+    return overflow === 'hidden' || overflow === 'clip';
   }
 
   function elementOf(target) {
@@ -96,142 +124,161 @@
     return root && root.host ? root.host : null;
   }
 
+  // The scrollers a notch over `start` may move, innermost first, ending where
+  // the page asked for scrolling not to pass. Null leaves the notch native.
   function chainFrom(start, root) {
     var chain = [];
     var el = start;
     var guard = 0;
-    while (el && guard++ < 512) {
-      if (el === root) {
-        if (chain.indexOf(el) === -1) chain.push(el);
-        return chain;
+    while (el && el !== root && guard++ < 512) {
+      var style = styleOf(el);
+      var overflow = style ? style.overflowY : 'visible';
+      var scrolls = overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay';
+      if (scrolls && maxTop(el) > 1) {
+        if (snaps(style)) return null;
+        chain.push(el);
       }
-      if (isScrollable(el, root)) chain.push(el);
+      // <body> gives its overflow to the page when <html> has none.
+      if ((scrolls || overflow === 'hidden') && el !== document.body) {
+        var past = style.overscrollBehaviorY;
+        if (past === 'contain' || past === 'none') return chain;
+      }
       el = parentOf(el);
     }
-    if (chain.indexOf(root) === -1) chain.push(root);
+    if (pageLocked()) return chain;
+    if (snaps(styleOf(root))) return null;
+    chain.push(root);
     return chain;
+  }
+
+  function snaps(style) {
+    return !!style && !!style.scrollSnapType && style.scrollSnapType !== 'none';
+  }
+
+  // The legacy delta of one detent is 120 divided by the display scale and the
+  // page zoom, rounded; some versions leave it unscaled.
+  function wholeNotches(legacy) {
+    var size = Math.abs(legacy);
+    if (!size) return false;
+    if (size % NOTCH === 0) return true;
+    var unit = NOTCH / (window.devicePixelRatio || 1);
+    var count = Math.round(size / unit);
+    return count >= 1 && Math.abs(size - count * unit) <= 1;
+  }
+
+  var lastWheel = -Infinity;
+  var gestureNative = false;
+
+  // Whether this is a whole notch of a mouse wheel. Trackpads report small
+  // uneven steps; one that happens to land on a whole notch still belongs to
+  // the native gesture it arrived in.
+  function isNotch(event) {
+    var now = event.timeStamp;
+    var continued = now - lastWheel < GESTURE_MS;
+    lastWheel = now;
+    var whole = !event.deltaX && wholeNotches(event.wheelDeltaY || 0);
+    gestureNative = !whole || (continued && gestureNative);
+    return !gestureNative;
   }
 
   var states = new Map();
   var frame = 0;
   var lastTime = 0;
+  // A display's frame length, learned from its frames, for the first of a run.
+  var frameMs = 1000 / 60;
+
+  function stop() {
+    states.clear();
+    if (frame) {
+      cancelFrame(frame);
+      frame = 0;
+    }
+  }
 
   function tick(time) {
     frame = 0;
     if (!states.size) return;
-    var dt = lastTime ? Math.min(MAX_FRAME_MS, Math.max(4, time - lastTime)) : 16;
+    if (systemReduces.matches) {
+      stop();
+      return;
+    }
+    if (lastTime && time > lastTime) frameMs = Math.min(MAX_FRAME_MS, time - lastTime);
     lastTime = time;
-    var alpha = 1 - Math.exp(-dt / EASE_TAU_MS);
+    var alpha = 1 - Math.exp(-frameMs / easeMs);
     states.forEach(function (state, el) {
-      var current = readTop(el);
-      if (Math.abs(current - state.last) > 2) {
-        // Another scroller moved this element (scrollbar drag, keyboard,
-        // page code). Hand control back instead of fighting it.
+      if (Math.abs(readTop(el) - state.last) > 2) {
+        // Something else moved it (scrollbar, keyboard, page or browser code).
+        // Hand control back instead of fighting it.
         states.delete(el);
         return;
       }
-      var remaining = state.target - current;
-      if (Math.abs(remaining) <= STOP_PX) {
-        writeTop(el, state.target);
-        states.delete(el);
-        return;
-      }
-      var max = maxTop(el);
-      if (state.target < 0) state.target = 0;
-      else if (state.target > max) state.target = max;
-      remaining = state.target - current;
-      var next = current + remaining * alpha;
-      if (next < 0) next = 0;
-      else if (next > max) next = max;
-      writeTop(el, next);
+      state.target = Math.min(maxTop(el), Math.max(0, state.target));
+      // The exact position is kept here: the element rounds to whole device
+      // pixels, which would swallow the last short steps.
+      state.at += (state.target - state.at) * alpha;
+      var done = Math.abs(state.target - state.at) <= STOP_PX;
+      if (done) state.at = state.target;
+      writeTop(el, state.at);
       state.last = readTop(el);
-      if (Math.abs(state.last - current) < 0.01) {
-        state.stall = (state.stall || 0) + 1;
-        if (state.stall >= 3) {
-          states.delete(el);
-          return;
-        }
-      } else {
-        state.stall = 0;
-      }
-      if (Math.abs(state.target - state.last) <= STOP_PX) {
-        writeTop(el, state.target);
-        states.delete(el);
-      }
+      if (done || Math.abs(state.last - state.at) > 2) states.delete(el);
     });
     if (states.size) frame = requestFrame(tick);
   }
 
-  function ensureFrame() {
-    if (frame) return;
-    lastTime = 0;
-    frame = requestFrame(tick);
-  }
-
   function onWheel(event) {
     try {
-      if (event.defaultPrevented) return;
-      if (event.ctrlKey || event.metaKey) return;
-      var dy = event.deltaY || 0;
-      var dx = event.deltaX || 0;
-      if (!dy || Math.abs(dx) > Math.abs(dy)) return;
-      var delta = dy;
-      if (event.deltaMode === 1) delta = dy * 16;
-      else if (event.deltaMode === 2) delta = dy * (window.innerHeight || 800) * 0.85;
-      else if (Math.abs(delta) < DISCRETE_THRESHOLD) return;
+      var notch = isNotch(event);
+      if (!enabled || systemReduces.matches || event.defaultPrevented) return;
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if (!notch) {
+        // The native gesture takes over from any notch still easing out.
+        stop();
+        return;
+      }
+      var remaining = event.deltaY * WHEEL_SPEED;
+      if (event.deltaMode === 1) remaining *= 16;
+      else if (event.deltaMode === 2) remaining *= (window.innerHeight || 800) * 0.85;
+      if (!isFinite(remaining) || remaining === 0) return;
 
       var path = event.composedPath ? event.composedPath() : null;
       var start = elementOf(path && path.length ? path[0] : event.target);
-      if (!start) return;
-      if (start.closest && start.closest('select')) return;
+      if (!start || (start.closest && start.closest('select'))) return;
+      var chain = chainFrom(start, scrollingElement());
+      if (!chain) return;
 
-      var root = scrollingElement();
-      var chain = chainFrom(start, root);
-      for (var i = 0; i < chain.length; i++) {
-        var style = styleOf(chain[i]);
-        if (style && style.scrollSnapType && style.scrollSnapType !== 'none') return;
-      }
-
-      var remaining = delta * WHEEL_SPEED;
-      if (!isFinite(remaining) || remaining === 0) return;
-      var direction = remaining > 0 ? 1 : -1;
       var consumed = false;
-      for (var j = 0; j < chain.length && Math.abs(remaining) > 0.01; j++) {
-        var el = chain[j];
+      for (var i = 0; i < chain.length && Math.abs(remaining) > 0.01; i++) {
+        var el = chain[i];
         var state = states.get(el);
-        var current = state ? state.target : readTop(el);
-        var max = maxTop(el);
-        var room = direction > 0 ? max - current : current;
+        var from = state ? state.target : readTop(el);
+        var room = remaining > 0 ? maxTop(el) - from : from;
         if (room <= 0.5) continue;
-        var step = Math.min(Math.abs(remaining), room) * direction;
-        var next = current + step;
-        if (!state) {
-          state = { target: next, last: readTop(el), stall: 0 };
-          states.set(el, state);
-        } else {
-          state.target = next;
-        }
+        var step = Math.sign(remaining) * Math.min(Math.abs(remaining), room);
+        if (state) state.target = from + step;
+        else states.set(el, { target: from + step, at: from, last: from });
         remaining -= step;
         consumed = true;
       }
-      if (consumed) {
-        event.preventDefault();
-        ensureFrame();
+      if (!consumed) return;
+      event.preventDefault();
+      if (!frame) {
+        lastTime = 0;
+        frame = requestFrame(tick);
       }
     } catch (_) {}
   }
 
+  configure(/*__ZEPHIUM_SMOOTH_SCROLL__*/ null);
+
   apply(addEventListener, window, ['wheel', onWheel, { passive: false }]);
+  // Any other way of acting on the page ends the easing at once.
+  ['pointerdown', 'touchstart', 'keydown'].forEach(function (type) {
+    apply(addEventListener, window, [type, stop, { capture: true, passive: true }]);
+  });
   apply(addEventListener, document, [
     'visibilitychange',
     function () {
-      if (document.hidden) {
-        states.clear();
-        if (frame) {
-          cancelFrame(frame);
-          frame = 0;
-        }
-      }
+      if (document.hidden) stop();
     },
     true,
   ]);

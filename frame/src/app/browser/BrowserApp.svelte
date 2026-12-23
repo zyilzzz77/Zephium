@@ -32,6 +32,7 @@
   import { findInPage } from "$features/address";
   import { acceleratorFrom } from "$shared/lib/accelerator";
   import { applyLanguage } from "$shared/lib/locale.svelte";
+  import { configureSmoothScroll } from "$shared/lib/smooth-scroll";
   import { applySpaceTheme, spaceThemeValues } from "$features/tabs";
   import * as m from "$shared/i18n/messages";
   import Shell from "./Shell.svelte";
@@ -51,6 +52,14 @@
       preferences.value("ui.accent"),
       preferences.value("ui.reduce-motion") === "true",
     );
+  });
+
+  $effect(() => {
+    configureSmoothScroll({
+      enabled: preferences.value("ui.smooth-scroll") === "true",
+      reduceMotion: preferences.value("ui.reduce-motion") === "true",
+      intensity: Number(preferences.value("ui.smooth-scroll-intensity")),
+    });
   });
 
   // A space with a theme of its own dresses the whole window while it is

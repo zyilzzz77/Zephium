@@ -10,6 +10,7 @@
   import { captureFrom, playTo, type Origin } from "$shared/lib/plate-glide";
   import { IS_MAC } from "$shared/platform";
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
 
   let { lights = true }: { lights?: boolean } = $props();
 
@@ -67,7 +68,7 @@
       oninput={(e) => settings.setQuery(e.currentTarget.value)}
     />
   </div>
-  <div class="settings-navigation-list" data-glide-scroller>
+  <div class="settings-navigation-list" data-glide-scroller use:smoothScroll>
     {#each groups as group (group.id)}<div class="settings-nav-group">
         <h2>{group.label()}</h2>
         {#each shownSections().filter((item) => item.group === group.id) as item (item.id)}<button

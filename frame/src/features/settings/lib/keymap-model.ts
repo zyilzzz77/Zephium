@@ -65,6 +65,7 @@ const TITLES: Record<string, () => string> = {
   "bookmark.add": m.command_bookmark_add,
   "bookmarks.toggleBar": m.command_bookmarks_toggle_bar,
   "tool.bookmarks": m.command_tool_bookmarks,
+  "clipboard.show": m.clipboard_title,
   "browser.tasks": m.command_browser_tasks,
   "browser.notes": m.command_browser_notes,
   "settings.shortcuts": m.command_settings_shortcuts,

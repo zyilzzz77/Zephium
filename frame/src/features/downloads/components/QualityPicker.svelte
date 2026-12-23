@@ -13,6 +13,7 @@
   import IconButton from "$shared/ui/IconButton";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import * as m from "$shared/i18n/messages";
+  import { smoothScroll } from "$shared/lib/smooth-scroll";
   import { prism, siteName } from "../lib/prism.svelte";
   import {
     AUDIO_PRESETS,
@@ -282,7 +283,7 @@
       />
     </header>
 
-    <div class="body">
+    <div class="body" use:smoothScroll>
       {#if !toolsReady}
         <ToolsBanner />
       {/if}
