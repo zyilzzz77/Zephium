@@ -4525,6 +4525,7 @@
   "peek_open_tab": "Open as tab",
   "peek_open_split": "Open in Split View",
   "peek_copy_url": "Copy URL",
+  "peek_url_copied": "URL copied",
   "peek_close": "Close (Esc)",
   "peek_secure": "Secure connection",
   "peek_not_secure": "Not secure",

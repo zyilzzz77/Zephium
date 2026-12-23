@@ -206,7 +206,7 @@
       <div class="group end">
         <IconButton
           icon={copied ? Tick02Icon : Link01Icon}
-          label={copied ? m.notice_link_copied() : m.peek_copy_url()}
+          label={copied ? m.peek_url_copied() : m.peek_copy_url()}
           size={15}
           buttonSize={28}
           disabled={!tab?.url}

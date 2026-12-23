@@ -232,6 +232,8 @@ test("with extensions, they join the blocking in its group; the label opens the 
   const manage = panel.getByRole("button", { name: "Manage extensions" });
   await expect.element(manage).toBeVisible();
   await expect.element(panel.getByRole("button", { name: "Hide elements…" })).toBeVisible();
+  // What the site has is loaded as the panel first opens.
+  await expect.poll(() => panel.element().querySelector(".details")).not.toBeNull();
 
   const body = panel.element().querySelector<HTMLElement>("[data-tray-body]")!;
   const ruled = [...body.children].filter(

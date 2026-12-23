@@ -10,6 +10,8 @@
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
+  // The mini window has a page of its own; here only its link preview is used.
+  const loadLinkPeek = () => import("$features/mini").then((mini) => mini.loadLinkPeek());
   import LazyView from "$shared/ui/LazyView";
   import { commands, type TabView } from "$shared/ipc/bindings";
   import { newTabImage } from "$session/newtab-background.svelte";
@@ -27,9 +29,9 @@
   import { SidebarPagePermission } from "$features/permissions";
   import { Dock } from "$features/dock";
   import {
-    DownloadIndicator,
     DownloadPulse,
     DownloadStatus,
+    loadDownloadIndicator,
     loadPrismChrome,
   } from "$features/downloads";
   import { loadMediaPlayer } from "$features/media";
@@ -39,8 +41,11 @@
   import { chooseFromButtonMenu, ExtensionsSection, PinnedExtensions } from "$features/extensions";
   import { loadWebExtensionManager, StoreInstallRail } from "$features/webext";
   import { ClipboardTrayRow, clipboardPanel, loadClipboardPanel } from "$features/clipboard";
-  import { loadScreenshotChrome, screenshot, ScreenshotTrayRow } from "$features/screenshot";
-  import { loadLinkPeek } from "$features/mini";
+  import {
+    loadScreenshot,
+    loadScreenshotChrome,
+    loadScreenshotTrayRow,
+  } from "$features/screenshot";
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { SpaceBar } from "$features/tabs";
@@ -424,7 +429,8 @@
       if (command.id === "tab.clearSiteData") clearRequest.ask(tabs.takeMenuTargetUrl());
       if (command.id === "page.clearSiteData") clearRequest.ask(tabs.activeTab()?.url);
       if (command.id === "clipboard.show" && IS_WINDOWS) clipboardPanel.toggle();
-      if (command.id === "screenshot.show" && IS_WINDOWS) screenshot.toggle();
+      if (command.id === "screenshot.show" && IS_WINDOWS)
+        void loadScreenshot().then((screenshot) => screenshot.toggle());
       if (command.id === "find.show") findInPage.show(tabs.activeId());
       if (command.id === "find.next") findInPage.step(true, tabs.activeId());
       if (command.id === "find.previous") findInPage.step(false, tabs.activeId());
@@ -854,7 +860,9 @@
                     {/snippet}
                     <BlockerShield {open} head={page ? siteHead : undefined} />
                     <ExtensionsSection />
-                    {#if open}<ClipboardTrayRow /><ScreenshotTrayRow />{/if}
+                    {#if open}<ClipboardTrayRow
+                      />{#await loadScreenshotTrayRow() then { default: ScreenshotTrayRow }}<ScreenshotTrayRow
+                        />{/await}{/if}
                     <SiteDetails {page} {open} />
                   {/snippet}
                 </UtilityTray>
@@ -980,7 +988,9 @@
                       {/snippet}
                       <BlockerShield {open} head={page ? siteHead : undefined} />
                       <ExtensionsSection />
-                      {#if open}<ClipboardTrayRow /><ScreenshotTrayRow />{/if}
+                      {#if open}<ClipboardTrayRow
+                        />{#await loadScreenshotTrayRow() then { default: ScreenshotTrayRow }}<ScreenshotTrayRow
+                          />{/await}{/if}
                       <SiteDetails {page} {open} />
                     {/snippet}
                   </UtilityTray>
@@ -1125,15 +1135,17 @@
     />{/await}{#await loadScreenshotChrome() then { default: ScreenshotChrome }}<ScreenshotChrome
     />{/await}{/if}
 {#if tabs.profile()?.id}
-  <DownloadIndicator profile={tabs.profile()!.id} onviewall={openDownloads}>
-    {#snippet prompt()}
-      {#if tabs.activeTab()?.page_request?.kind === "download"}
-        {#await loadDownloadRequestOverlay() then { default: DownloadRequestOverlay }}
-          <DownloadRequestOverlay />
-        {/await}
-      {/if}
-    {/snippet}
-  </DownloadIndicator>
+  {#await loadDownloadIndicator() then { default: DownloadIndicator }}
+    <DownloadIndicator profile={tabs.profile()!.id} onviewall={openDownloads}>
+      {#snippet prompt()}
+        {#if tabs.activeTab()?.page_request?.kind === "download"}
+          {#await loadDownloadRequestOverlay() then { default: DownloadRequestOverlay }}
+            <DownloadRequestOverlay />
+          {/await}
+        {/if}
+      {/snippet}
+    </DownloadIndicator>
+  {/await}
 {/if}
 {#if ClearSiteData}<ClearSiteData />{/if}
 
