@@ -74,6 +74,33 @@ test("the current tab's plate travels to the next one and hands itself back", as
   expect(getComputedStyle(row("d")).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
 });
 
+test("a row still letting go of its press is the plate's whole size", async () => {
+  await page.viewport(900, 700);
+  await surface.init();
+  await tabs.init();
+  select("a");
+  await render(Shell);
+  expect(getComputedStyle(row("d")).transitionProperty).toContain("scale");
+
+  const whole = row("d").getBoundingClientRect();
+  row("d").style.scale = "0.985";
+  await expect.poll(() => row("d").getBoundingClientRect().width).toBeLessThan(whole.width - 2);
+  row("d").style.scale = "";
+  select("d");
+  const glide = document.querySelector<HTMLElement>(".selection-glide")!;
+  // It travels, rather than fading where it was for want of a match.
+  expect(row("d").hasAttribute("data-gliding")).toBe(true);
+  expect(Number.parseFloat(glide.style.width)).toBeCloseTo(whole.width, 0);
+  // And the press goes on letting go instead of snapping back.
+  expect(
+    row("d")
+      .getAnimations()
+      .some((run) => run.playState === "running"),
+  ).toBe(true);
+  await expect.poll(() => glide.isConnected, { timeout: 2000 }).toBe(false);
+  expect(row("d").style.transition).toBe("");
+});
+
 test("a second change mid-flight carries on from where the plate has got to", async () => {
   await page.viewport(900, 700);
   await surface.init();

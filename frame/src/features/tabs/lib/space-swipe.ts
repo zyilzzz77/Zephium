@@ -13,8 +13,6 @@ const LOST = 1500;
 const ARRIVAL = 700;
 /** The room between one space's sheet and the next. */
 const SHEET_GAP = 12;
-/** How far a space that something else switched to slides in. */
-const SOFT = 56;
 /** What a sheet gives up as it leaves the middle: light, and a little size. */
 const DIM = 0.5;
 const SHRINK = 0.03;
@@ -70,7 +68,6 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   let frame = 0;
   /** The step this sheet has committed to and is still waiting for. */
   let held: { step: SwipeStep; animated: boolean } | null = null;
-  let soft = false;
   let peeking = false;
   let idle: ReturnType<typeof setTimeout> | undefined;
   let lost: ReturnType<typeof setTimeout> | undefined;
@@ -92,10 +89,6 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
     if (!sheet) return;
     const x = motion.x;
     sheet.style.transform = x === 0 ? "" : `translate3d(${x}px, 0, 0)`;
-    if (soft) {
-      depth(part(sheet, "current"), x, SOFT);
-      return;
-    }
     const reach = spread();
     depth(part(sheet, "prev"), x - reach, reach);
     depth(part(sheet, "current"), x, reach);
@@ -118,7 +111,6 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
 
   function home() {
     mode = "rest";
-    soft = false;
     motion.x = 0;
     motion.v = 0;
     clear();
@@ -199,7 +191,6 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       wake();
       if (mode !== "track") {
         mode = "track";
-        soft = false;
         motion.v = 0;
       }
       const reach = spread();
@@ -292,9 +283,14 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       }
       if (reducedMotion() || mode === "track") return;
       tracker.reset();
-      soft = true;
-      motion.x = side * SOFT;
-      motion.v = 0;
+      wake();
+      // The space being left is the neighbour now, still where it was drawn: a
+      // sheet already on its way carries on from there.
+      const reach = spread();
+      const from = mode === "spring" ? motion.x : 0;
+      if (mode !== "spring") motion.v = 0;
+      motion.x = Math.max(-1.5 * reach, Math.min(1.5 * reach, from + side * reach));
+      current.sheet()?.style.setProperty("will-change", "transform");
       paint();
       run(0);
     },
@@ -321,8 +317,9 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   };
 }
 
-/** The list arriving from the side its space stands on, when something other
- *  than a swipe moved the window there. A swipe's own sheet is already on its way. */
+/** The list arriving from the side its space stands on, a whole sheet's travel
+ *  beside the space being left, when something other than a swipe moved the
+ *  window there. A swipe's own sheet is already on its way. */
 export function arrive(node: HTMLElement | undefined, side: SwipeStep) {
   if (!node) return;
   controls.get(node)?.arrive(side);

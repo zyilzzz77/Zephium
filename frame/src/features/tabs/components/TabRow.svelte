@@ -198,7 +198,8 @@
     transition:
       background-color var(--motion-fast) var(--ease-out),
       box-shadow var(--motion-fast) var(--ease-out),
-      color var(--motion-base) var(--ease-out);
+      color var(--motion-base) var(--ease-out),
+      scale var(--motion-fast) var(--ease-smooth);
   }
 
   .browse-tab-grouped {

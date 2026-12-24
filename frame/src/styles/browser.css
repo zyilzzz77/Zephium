@@ -132,9 +132,6 @@
     transform: translateY(10px);
   }
 }
-.browse-tab {
-  transition: scale var(--motion-fast) var(--ease-smooth);
-}
 .browse-tab:active {
   scale: 0.985;
   transition-duration: var(--motion-fast);

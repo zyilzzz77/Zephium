@@ -42,12 +42,21 @@ export const inStrip = (element: Element | null): boolean =>
   !!element?.closest('[data-glide-host="x"]');
 
 /** The element's resting box: an in-flight list move is a transform that is
- *  about to be undone, and the plate has to land where the row will be. */
+ *  about to be undone, and the plate has to land where the row will be. So is
+ *  the press that chose it, which is still letting go. */
 function restingRect(element: HTMLElement): DOMRect {
   const rect = element.getBoundingClientRect();
   const row = element.closest<HTMLElement>("[data-motion-key]") ?? element;
   const { m41 = 0, m42 = 0 } = new DOMMatrixReadOnly(getComputedStyle(row).transform);
-  return new DOMRect(rect.x - m41, rect.y - m42, rect.width, rect.height);
+  const [across = 1, down = across] = getComputedStyle(element).scale.split(" ").map(Number);
+  const width = across > 0 ? rect.width / across : rect.width;
+  const height = down > 0 ? rect.height / down : rect.height;
+  return new DOMRect(
+    rect.x - m41 - (width - rect.width) / 2,
+    rect.y - m42 - (height - rect.height) / 2,
+    width,
+    height,
+  );
 }
 
 /** Inside the scroller that shows it: a plate never flies out of, or into, a
@@ -66,7 +75,12 @@ function inView(element: HTMLElement, rect: DOMRect): boolean {
  *  That one is the drag's to end, and it fades no plate. */
 function dragged(element: HTMLElement): boolean {
   const { transitionProperty } = element.style;
-  return transitionProperty !== "" && transitionProperty !== "none";
+  return !["", "none", "scale"].includes(transitionProperty);
+}
+
+/** Stops an item from fading its own plate, and lets a press go on letting go. */
+function holdPlate(element: HTMLElement) {
+  element.style.transitionProperty = "scale";
 }
 
 function land() {
@@ -76,7 +90,7 @@ function land() {
   watch.abort();
   // Hand the plate back without the row's own fade replaying underneath it.
   const held = dragged(target);
-  if (!held) target.style.transition = "none";
+  if (!held) holdPlate(target);
   delete target.dataset.gliding;
   void target.offsetWidth;
   if (!held) target.style.transition = "";
@@ -102,7 +116,7 @@ function place(rect: DOMRect, element: HTMLElement, host: HTMLElement) {
 
 /** The item being left must not fade its own plate out under the one leaving. */
 function holdFade(element: HTMLElement) {
-  element.style.transition = "none";
+  holdPlate(element);
   requestAnimationFrame(() => {
     if (!dragged(element)) element.style.transition = "";
   });
@@ -190,7 +204,7 @@ export function playTo(origin: Origin | null, target: HTMLElement | null) {
 
   // The plate's resting look, not the first frame of the row's own fade
   // towards it; the transition is handed back when the plate lands.
-  target.style.transition = "none";
+  holdPlate(target);
   const final = getComputedStyle(target);
   const plate = document.createElement("div");
   plate.className = "selection-glide";

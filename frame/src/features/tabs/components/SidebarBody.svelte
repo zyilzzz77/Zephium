@@ -50,8 +50,17 @@
   // The neighbours are drawn only while a swipe has them in view.
   let peeking = $state(false);
   const at = $derived(order.indexOf(tabs.activeSpaceId() ?? ""));
-  const before = $derived(at > 0 ? tabs.spaces()[at - 1] : undefined);
-  const after = $derived(at !== -1 ? tabs.spaces()[at + 1] : undefined);
+  // Beside the list stands the space it was, for as long as it leaves: the
+  // one next door, or, when a space further off was chosen, that one instead.
+  let left = $state.raw<{ side: 1 | -1; id: string } | null>(null);
+  const leftOn = (side: 1 | -1) =>
+    left?.side === side ? tabs.spaces().find((space) => space.id === left?.id) : undefined;
+  const before = $derived(leftOn(1) ?? (at > 0 ? tabs.spaces()[at - 1] : undefined));
+  const after = $derived(leftOn(-1) ?? (at !== -1 ? tabs.spaces()[at + 1] : undefined));
+  const peek = (on: boolean) => {
+    peeking = on;
+    if (!on) left = null;
+  };
   // What a space shows is kept, so that it can be drawn beside the next one.
   $effect(() => {
     const id = tabs.activeSpaceId();
@@ -73,8 +82,13 @@
     untrack(() => {
       const from = shownSpace === null ? -1 : order.indexOf(shownSpace);
       const to = next === null ? -1 : order.indexOf(next);
-      if (shownSpace !== null && next !== shownSpace && from !== -1 && to !== -1)
-        arrive(stage, to > from ? 1 : -1);
+      if (shownSpace !== null && next !== shownSpace && from !== -1 && to !== -1) {
+        const side = to > from ? 1 : -1;
+        left = { side, id: shownSpace };
+        arrive(stage, side);
+        // Nothing moved, so nothing is seen leaving.
+        if (!peeking) left = null;
+      }
       shownSpace = next;
     });
   });
@@ -96,7 +110,7 @@
 <div
   bind:this={stage}
   class="space-stage"
-  use:spaceSwipe={{ canStep, step: stepSpace, sheet: () => sheet, peek: (on) => (peeking = on) }}
+  use:spaceSwipe={{ canStep, step: stepSpace, sheet: () => sheet, peek }}
 >
   <div bind:this={sheet} class="space-sheet">
     {#if peeking && before}<SpacePeek space={before} side="prev" />{/if}

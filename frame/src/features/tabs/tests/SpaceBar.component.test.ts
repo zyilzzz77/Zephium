@@ -610,12 +610,33 @@ test("reduced motion admits only one swipe until the space arrives", async () =>
   }
 });
 
-test("a space something else switched to slides in without a sheet", async () => {
+const travelOf = (screen: { container: HTMLElement }) =>
+  Number.parseFloat(/^translate3d\(([-\d.]+)px/.exec(sheetOf(screen).style.transform)?.[1] ?? "0");
+
+test("a space something else switched to travels in beside the one it left", async () => {
   const screen = await mount();
+  const width = screen.container.querySelector<HTMLElement>(".space-stage")!.clientWidth;
   project({ active_space_id: "studio" });
+  flushSync();
+  // A whole sheet away, with the space being left still where it stood.
+  expect(travelOf(screen)).toBeGreaterThan(width * 0.9);
+  expect(screen.container.querySelector('.peek[data-sheet="prev"]')).not.toBeNull();
+  expect(screen.container.querySelector('.peek[data-sheet="next"]')).toBeNull();
+  await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
+  await expect.poll(() => screen.container.querySelector(".peek")).toBeNull();
+
+  project({ active_space_id: "home" });
+  flushSync();
+  expect(travelOf(screen)).toBeLessThan(-width * 0.9);
+  expect(screen.container.querySelector('.peek[data-sheet="next"]')).not.toBeNull();
+  // Turned back part way, it carries on from where it is.
   await frame();
-  expect(sheetOf(screen).style.transform).toMatch(/^translate3d\(/);
-  expect(screen.container.querySelector(".peek")).toBeNull();
+  await frame();
+  const reached = travelOf(screen);
+  project({ active_space_id: "studio" });
+  flushSync();
+  expect(travelOf(screen)).toBeGreaterThan(0);
+  expect(travelOf(screen)).toBeCloseTo(reached + width + 12, -1);
   await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
 });
 
