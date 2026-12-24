@@ -381,56 +381,55 @@ reported upstream when it applies there.
   page in Zephium on Windows, against 2 or 3 with the exception. The exception
   allows only that fetch on those two sites; the tag never loads as a script.
 - YouTube start: with its ads blocked, YouTube holds a video with no buffer
-  before it starts, unless the player's client carries one of the markers
-  uBlock Origin's quick fixes key their player-request edits on (macOS,
-  2026-11-06, 5 videos x 5 runs: Brave marked 18/18 not held and unmarked 7/7
-  held; Zephium 25/25 held, stall median 8.5 s). `zephium-player-marker` sets
-  that marker and moves to the next on a hold; the edits themselves come from
-  the quick fixes. Markers, hold signature and Premium check are arguments,
-  and a marker no admitted quick-fix rule both edits on and strips from
-  comment requests is dropped when compiling, so a renamed marker is never
-  sent and the worst case is the hold. A hold moves to the next marker only
-  when the held data came from a request the quick fixes edited, which their
-  `#reloadxhr` tag in the response's tracking URL shows; data inlined in the
-  page or fetched ahead of a click is reloaded with the same marker, at most
-  twice per video, and never moves it. While a reload it asked for is still
-  unanswered, the player's wait is not counted as a hold. The player's own
-  `onSnackbarMessage` event, a scriptlet argument, ends the wait at once,
-  once per video, when the player's stats show the hold; the poll stays for
-  holds the listener misses. In a probe (macOS, 2026-11-06, 9 loads, every one
-  held) the event came at every hold the listener was attached for, 7 of 9,
-  about 1.5 s before the poll acted, and on none of the 8 loads that played;
-  the other 2 were raised before the listener attached. No global function is
-  wrapped: a wrapped `Map.prototype.has` would show in its `toString`.
-  With it (macOS, 2026-11-06, 5 videos x 5 runs and two in-page clicks per
-  run): no in-page video was held 1 s or more (0 of 10, against 10 of 10
-  before), and the event ended 10 of 25 direct-load holds, with a stall of
-  0 to 500 ms. YouTube often raises it within 2 ms of the player's API
-  appearing, before any listener can be attached, so the other 15 waited for
-  the poll (stall 1000 to 1750 ms) and the direct-load stall median stayed
-  1250 ms. Observing the player's container instead attached later: the
-  container appears after the player.
-  A navigation that never finishes stops guarding the player after 10 s, or
-  when playback is asked for again.
-  An unstarted player whose video was asked to play counts as held too: a
-  consent prompt answered on the watch page leaves the player that way:
-  without it a new visitor's first video was held 9.25 to 9.5 s (2 of 2), and
-  with it played 1.8 to 2.0 s after the answer (4 of 4), never reloaded while
-  the prompt showed. A
-  video in a playlist the player holds is reloaded through the playlist,
-  which keeps the player's list and place; a mix has no list in the player
-  and is reloaded as a video. In both, the next item played in order through
-  every kind of reload (2 runs, a mix and a playlist, 16 of 16), and loop and
-  shuffle were kept. In a later run, YouTube's mix once went on to a video
-  outside its panel with no request from Zephium.
-  On 2026-11-17 the quick fixes replaced the `lactmilli` marker with `oaeb`.
-  Without `oaeb`, every marker Zephium sent was held, and so was the unmarked
-  page, which then waits out YouTube's hold: the first video after a consent
-  answer started 16.5 to 18.3 s late (macOS, 3 of 3 runs). `oaeb` follows
-  `lactmilli` in the rule, so whichever list is in use, its working marker is
-  tried first. With it, 18 of 18 videos played on `oaeb` alone, with no ads
-  and no blocker warning; mean watch start was 2.1 to 3.0 s against 8.1 to
-  13.0 s, and the consent-answered first video was not held at all.
+  before it starts, or refuses it ("This content isn't available, try again
+  later"), unless the player's client carries one of the markers uBlock
+  Origin's quick fixes key their player-request edits on (macOS, 2026-11-06,
+  5 videos x 5 runs: Brave marked 18/18 not held and unmarked 7/7 held;
+  Zephium 25/25 held, stall median 8.5 s). `zephium-player-marker` sets that
+  marker; the edits themselves come from the quick fixes, and everything that
+  strips ads runs beside it whatever it does.
+  - Markers follow the lists. Compiling reads them from the quick-fix rules in
+    use: those a rule edits the watch page's player request for and another
+    strips from comment requests, plain names of at most 32 characters, at most
+    8. Those written in the marker rule itself (as of 2026-12-23: `channel`,
+    `oaeb`, `eafg`) come first and any other after them. The rule's own are
+    used as they stand only when the quick-fix rules are there but written in a
+    way this does not read. One uBlock Origin dropped is
+    never sent, and without any such rule no marker is: it would do nothing but
+    tell YouTube, in comments too.
+  - Each video has a budget: one reload with each marker, starting with the one
+    in use, then one with none, never more than five nor closer than half a
+    second. YouTube counts a visitor's player requests by the hour and answers
+    with the same refusal past its limit. After the last the video is left
+    alone. The next video is asked for with the marker that last played on the
+    page, or the first, and has its own budget, as does the same video opened
+    again.
+  - Nothing is judged while a reload is unanswered. The player drops the old
+    response as it asks, and the answer is a new object; seven seconds without
+    one count as a failure. Where answers take long, the hold is given twice that,
+    up to four seconds.
+  - A hold is the player's stats, or its `onSnackbarMessage` event with those
+    stats, once per video. A refusal is an `UNPLAYABLE` or `ERROR` status that
+    links YouTube's help page for blockers or says to try again later (read in
+    English and Indonesian only), or any refusal after a reload of a video
+    YouTube had just called playable. A
+    captcha, or a check that a person asks, ends it at once; a private, removed,
+    age-gated or country-blocked video is never reloaded.
+  - Asked with no marker, the video may wait out YouTube's hold, 8 to 18 s when
+    measured. Its ads are stripped all the same.
+  - On Windows each step is a line of the log: `player-marker: event=…
+    marker=… attempt=2/4 status=… elapsed_ms=…`, at most 40 in ten minutes per
+    tab. They reach the browser as a page event, so the page can see them and
+    could send its own, but nothing outside those fixed names and numbers is
+    ever written. Private tabs write nothing.
+  - An unstarted player whose video was asked to play counts as held too: a
+    consent prompt answered on the watch page leaves the player that way. A
+    video in a playlist the player holds is reloaded through the playlist,
+    which keeps the player's list and place; a mix has no list in the player
+    and is reloaded as a video. No global function is wrapped: a wrapped
+    `Map.prototype.has` would show in its `toString`. A navigation that never
+    finishes stops guarding the player after 10 s, or when playback is asked
+    for again.
 
 ## Budgets and evidence
 
@@ -485,6 +484,7 @@ builds, 5 videos × 5 runs, medians:
   sample before it reloads.
 - Known case: one watch page held on every marker in turn, played after 6.0 s
   unmarked, and showed YouTube's "Experiencing interruptions?" notice.
+- These runs predate the budget above and used the markers of that day.
 - The notice also showed on every related-video click in both browsers,
   always after the player had requested the clicked video's data again.
 - Cost on a watch page, 30 s of playback, mean: CPU 12.6 s against Brave's

@@ -599,41 +599,47 @@ const playerText = () => JSON.stringify({
   assert.equal(long.list[1], 0);
 }
 
-// zephium-player-marker: marks the client after ytcfg.set, moves on from a hold, and leaves ads, started videos and Premium alone.
+// zephium-player-marker: marks the client after ytcfg.set, asks once with each marker and once with none, waits for every answer, and leaves ads, started videos, captchas and Premium alone.
 {
   const AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
   const marked = (marker) => AGENT.replace(') AppleWebKit', `; ${marker}) AppleWebKit`);
-  // A response to a request the quick fixes edited carries their tag in its tracking URL.
+  const MARKERS = ['channel', 'oaeb', 'eafg'];
   const HOLD = { buffer_health_seconds: '0.00 s', resolution: '0x0', debug_info: 'USDAI, SABR, s:49' };
   const PLAYING = { buffer_health_seconds: '4.20 s', resolution: '1280x720', debug_info: 'USDAI, SABR, s:49' };
-  const TAGGED = { playabilityStatus: { status: 'OK' }, playbackTracking: { videostatsPlaybackUrl: { baseUrl: 'https://www.youtube.com/api/stats/playback?referrer=https%3A%2F%2Fwww.youtube.com%2F%23reloadxhr' } } };
+  // Each answer is an object of its own, as the player's are. One to a
+  // request the quick fixes edited carries their tag in its tracking URL.
+  const ok = (tagged) => ({ playabilityStatus: { status: 'OK' }, playbackTracking: { videostatsPlaybackUrl: { baseUrl: `https://www.youtube.com/api/stats/playback?referrer=https%3A%2F%2Fwww.youtube.com%2F${tagged ? '%23reloadxhr' : ''}` } } });
+  const unplayable = (more = {}) => ({ playabilityStatus: { status: 'UNPLAYABLE', reason: "This content isn't available, try again later.", errorScreen: { playerErrorMessageRenderer: { subreason: { runs: [{ url: 'https://support.google.com/youtube/answer/3037019' }] } } }, ...more } });
   const EVENT = 'onSnackbarMessage';
-  const youtube = ({ premium = 'ytInitialData.logo=PREMIUM', readyState = 'complete', search = '', prelude = '', pathname = '/watch' } = {}) => {
+  const youtube = ({ premium = 'ytInitialData.logo=PREMIUM', readyState = 'complete', prelude = '', pathname = '/watch', markers = MARKERS } = {}) => {
     const listeners = {};
     const intervals = new Map();
     let intervalId = 0;
+    const notes = [];
     const every = (delay) => [...intervals.values()].find((entry) => entry.delay === delay)?.handler;
     const makePlayer = () => ({
-      id: 'v1', time: 0, state: 3, loads: [], response: { playabilityStatus: { status: 'OK' } },
-      stats: { ...HOLD }, events: {},
+      id: 'v1', time: 0, state: 3, loads: [], response: ok(false), stats: { ...HOLD }, events: {},
       addEventListener(type, handler) { (this.events[type] ??= []).push(handler); },
       getVideoData() { return { video_id: this.id }; },
       getPlayerState() { return this.state; },
       getCurrentTime() { return this.time; },
       getStatsForNerds() { return this.stats; },
       getPlayerResponse() { return this.response; },
-      loadVideoById(id, start) { this.loads.push([id, start]); this.response = TAGGED; },
+      // Answered at once, and held again, unless a test says otherwise.
+      loadVideoById(id, start) { this.loads.push([id, start]); this.response = ok(true); },
     });
-    const page = { player: makePlayer() };
+    const page = { player: makePlayer(), captcha: null };
+    class CustomEvent { constructor(type, init) { this.type = type; this.detail = init.detail; } }
     const context = {
-      console,
-      URLSearchParams,
-      location: { pathname, search },
+      console, URLSearchParams, CustomEvent,
+      location: { pathname, search: '' },
       document: {
         readyState,
         visibilityState: 'visible',
         addEventListener: (type, handler) => { (listeners[type] ??= []).push(handler); },
+        dispatchEvent: (event) => { assert.equal(event.type, 'player-marker'); notes.push(JSON.parse(event.detail)); },
         getElementById: (id) => (id === 'movie_player' ? page.player : null),
+        querySelector: () => page.captcha,
       },
       setInterval: (handler, delay) => { assert.ok(delay === 250 || delay === 50, String(delay)); intervals.set(++intervalId, { handler, delay }); return intervalId; },
       clearInterval: (id) => { intervals.delete(id); },
@@ -643,7 +649,7 @@ const playerText = () => JSON.stringify({
     vm.runInContext(files.map(source).join('\n'), context);
     vm.runInContext('Date.now = () => clock;', context);
     vm.runInContext(prelude, context);
-    context.zephiumPlayerMarker('channel lactmilli yahi inline', 'buffer_health_seconds=0.00 s|resolution=0x0', 'debug_info^=SSAP, AD', '1000', premium, 'answer/3037019', 'playbackTracking.videostatsPlaybackUrl.baseUrl*=reloadxhr', EVENT);
+    context.zephiumPlayerMarker(JSON.stringify(markers), 'buffer_health_seconds=0.00 s|resolution=0x0', 'debug_info^=SSAP, AD', '1000', premium, 'answer/3037019', 'playbackTracking.videostatsPlaybackUrl.baseUrl*=reloadxhr', EVENT, 'try again later|coba lagi nanti');
     vm.runInContext(`var ytcfg = { data_: {}, get(key) { return this.data_[key]; }, set(values) { Object.assign(this.data_, values); } };
       ytcfg.set({ INNERTUBE_CONTEXT: { client: { clientName: 'WEB', userAgent: ${JSON.stringify(AGENT)} } } });`, context);
     const agent = () => vm.runInContext('ytcfg.get("INNERTUBE_CONTEXT").client.userAgent', context);
@@ -653,16 +659,322 @@ const playerText = () => JSON.stringify({
     const find = () => every(50)?.();
     const signal = () => page.player.events[EVENT]?.forEach((handler) => handler(1));
     return {
-      context, agent, at, fire, find, signal, makePlayer,
+      page, context, agent, at, fire, find, signal, makePlayer, notes,
+      events: () => notes.map(({ event, marker }) => `${event} ${marker}`),
       get player() { return page.player; },
       set player(value) { page.player = value; },
       watching: () => every(250) !== undefined,
       finding: () => every(50) !== undefined,
     };
   };
+  // A YouTube that answers a reload after `latency`, by the marker it was
+  // asked with. `stale` leaves the last answer readable meanwhile; an answer
+  // of null never comes.
+  const served = ({ answer, latency = 100, stale = false, first = 'held', ...options }) => {
+    const site = youtube(options);
+    const asked = [];
+    let due;
+    const { player } = site;
+    if (first === 'refused') {
+      Object.assign(player, { response: unplayable(), state: -1, stats: {} });
+    }
+    player.loadVideoById = function (id, start) {
+      this.loads.push([id, start]);
+      const marker = /; ([A-Za-z0-9_-]+)\) /.exec(site.agent())?.[1];
+      asked.push(MARKERS.includes(marker) ? marker : 'none');
+      const said = answer(asked.at(-1), id);
+      due = said === null ? undefined : { at: site.context.clock + latency, said, marker: asked.at(-1) };
+      Object.assign(this, { state: 3, time: 0, stats: { ...HOLD } }, stale ? {} : { response: undefined });
+    };
+    const run = (until, from = site.context.clock + 250) => {
+      for (let ms = from; ms <= until; ms += 250) {
+        if (due !== undefined && ms >= due.at) {
+          const { said, marker } = due;
+          due = undefined;
+          if (said === 'plays') {
+            Object.assign(player, { response: ok(marker !== 'none'), state: 1, time: 1, stats: PLAYING });
+          } else if (said === 'holds') {
+            Object.assign(player, { response: ok(marker !== 'none'), state: 3, stats: { ...HOLD } });
+          } else {
+            Object.assign(player, { response: said(), state: -1, stats: {} });
+          }
+        }
+        site.at(ms);
+      }
+    };
+    return Object.assign(site, { asked, run });
+  };
+  const only = (accepted, otherwise = unplayable) => (marker) => (marker === accepted ? 'plays' : otherwise);
 
-  // The page's own data was inlined, so no marker reached it: its hold is
-  // retried with the same marker, and a hold on the edited request's data moves on.
+  // Slow lines, up to a second and a half, with the refusal still readable
+  // the whole time: every marker is asked with once and waited for.
+  for (const latency of [100, 400, 600, 1500, 5000]) {
+    for (const stale of [true, false]) {
+      const slow = served({ answer: only('oaeb'), latency, stale, first: 'refused' });
+      slow.run(20000);
+      assert.deepEqual(slow.asked, ['channel', 'oaeb'], `${latency} ms, stale ${stale}`);
+      assert.equal(slow.agent(), marked('oaeb'));
+      assert.ok(!slow.watching());
+      const direct = served({ answer: only('oaeb'), latency, stale, first: 'refused', markers: ['oaeb', 'eafg'] });
+      direct.run(20000);
+      assert.deepEqual(direct.asked, ['oaeb'], `${latency} ms, stale ${stale}`);
+      assert.deepEqual(direct.events(), ['marker_rejected oaeb', 'marker_try oaeb', 'marker_ok oaeb']);
+    }
+  }
+
+  // An answer that never comes is given up on after seven seconds, no sooner.
+  const hung = served({ answer: (marker) => (marker === 'channel' ? null : only('oaeb')(marker)), first: 'refused' });
+  hung.run(7000);
+  assert.deepEqual(hung.asked, ['channel']);
+  hung.run(7250);
+  assert.deepEqual(hung.asked, ['channel', 'oaeb']);
+  hung.run(9000);
+  assert.ok(!hung.watching());
+  assert.deepEqual(hung.events(), ['marker_rejected channel', 'marker_try channel', 'marker_timeout channel', 'marker_try oaeb', 'marker_ok oaeb']);
+  // None ever does: it ends all the same.
+  const dead = served({ answer: () => null });
+  dead.run(60000);
+  assert.deepEqual(dead.asked, [...MARKERS, 'none']);
+  assert.ok(!dead.watching());
+  assert.equal(dead.notes.at(-1).event, 'gave_up');
+  assert.equal(dead.notes.at(-1).status, 'TIMEOUT');
+
+  // The quick fixes' newest marker is asked with too.
+  const newest = served({ answer: only('eafg') });
+  newest.run(20000);
+  assert.deepEqual(newest.asked, MARKERS);
+  assert.equal(newest.agent(), marked('eafg'));
+
+  // Every marker refused: asked once with none, its agent YouTube's own, and
+  // what strips ads runs on as it did before.
+  {
+    const plain = served({ answer: only('none') });
+    const { context } = plain;
+    vm.runInContext(`zephiumJsonPrune('adPlacements playerAds adSlots');
+      zephiumTrustedEditInboundObject('JSON.stringify', 0, '[?.attestationRequest][?.context.client.userAgent*="oaeb"]+={"params":"oAEBogYBLg"}');
+      var hooks = [JSON.parse, JSON.stringify];`, context);
+    plain.run(20000);
+    assert.deepEqual(plain.asked, [...MARKERS, 'none']);
+    assert.equal(plain.agent(), AGENT);
+    assert.ok(!plain.watching());
+    assert.deepEqual(plain.events().slice(-2), ['fallback_markerless none', 'marker_ok none']);
+    assert.equal(vm.runInContext('hooks[0] === JSON.parse && hooks[1] === JSON.stringify', context), true);
+    const pruned = vm.runInContext(`JSON.parse('{"adPlacements":[1],"playerAds":[1],"adSlots":[1],"videoDetails":{}}')`, context);
+    assert.equal(JSON.stringify(pruned), '{"videoDetails":{}}');
+    // A plain request is held a while by YouTube, which is let be.
+    const patient = served({ answer: (marker) => (marker === 'none' ? 'holds' : unplayable) });
+    patient.run(30000);
+    assert.equal(patient.asked.length, 4);
+    Object.assign(patient.player, { state: 1, time: 1, stats: PLAYING });
+    patient.run(30250);
+    assert.equal(patient.notes.at(-1).event, 'marker_ok');
+  }
+
+  // Refused whatever is asked, as past YouTube's hourly allowance: each once,
+  // half a second apart at least, then nothing more, however often the page
+  // is looked at or played again.
+  for (const markers of [MARKERS, ['channel'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']]) {
+    for (const first of ['held', 'refused']) {
+      const refused = served({ answer: () => unplayable, first, markers });
+      const times = [];
+      const load = refused.player.loadVideoById;
+      refused.player.loadVideoById = function (...args) { times.push(refused.context.clock); load.apply(this, args); };
+      refused.run(20000);
+      assert.equal(refused.player.loads.length, Math.min(markers.length + 1, 5));
+      assert.ok(times.every((time, i) => i === 0 || time - times[i - 1] >= 500), times.join());
+      assert.equal(refused.agent(), AGENT);
+      assert.equal(refused.notes.at(-1).event, 'gave_up');
+      for (const type of ['play', 'visibilitychange', 'yt-navigate-finish']) {
+        refused.fire(type);
+        refused.run(refused.context.clock + 5000);
+      }
+      assert.equal(refused.player.loads.length, Math.min(markers.length + 1, 5));
+    }
+  }
+
+  // A captcha, or YouTube's check that a person asks, is the person's.
+  const CAPTCHAS = {
+    'a captcha in the answer': (site) => { site.player.response = unplayable({ errorScreen: { playerErrorMessageRenderer: { playerCaptchaViewModel: {}, link: 'answer/3037019' } } }); },
+    'a check for a person': (site) => { site.player.response = { playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'Sign in', link: 'answer/3037019' } }; },
+    'a captcha on the page of a refusal': (site) => { site.player.response = unplayable(); site.page.captcha = {}; },
+    'a captcha on the page of a hold': (site) => { Object.assign(site.player, { response: ok(false), state: 3, stats: { ...HOLD } }); site.page.captcha = { getClientRects: () => [1] }; },
+  };
+  for (const [name, show] of Object.entries(CAPTCHAS)) {
+    const asked = served({ answer: () => 'plays', first: 'refused' });
+    show(asked);
+    asked.run(10000);
+    assert.deepEqual(asked.asked, [], name);
+    assert.equal(asked.notes.length, name.endsWith('hold') ? 2 : 1, name);
+    assert.equal(asked.notes.at(-1).event, 'captcha_excluded', name);
+    asked.fire('play');
+    asked.run(20000);
+    assert.deepEqual(asked.asked, [], name);
+  }
+  // One that is on the page but not shown stops nothing.
+  const unseen = served({ answer: () => 'plays', first: 'refused' });
+  unseen.page.captcha = { getClientRects: () => [] };
+  unseen.run(5000);
+  assert.equal(unseen.asked.length, 1);
+  // One that comes in answer to a marker ends it there.
+  const provoked = served({ answer: () => () => unplayable({ captchaViewModel: {} }) });
+  provoked.run(20000);
+  assert.deepEqual(provoked.asked, ['channel']);
+
+  // What no request changes is asked for once, by YouTube's own page.
+  for (const status of [
+    { status: 'LOGIN_REQUIRED', reason: 'This video may be inappropriate for some users.' },
+    { status: 'LOGIN_REQUIRED', reason: 'This is a private video.' },
+    { status: 'ERROR', reason: 'This video has been removed by the uploader' },
+    { status: 'UNPLAYABLE', reason: 'The uploader has not made this video available in your country' },
+    { status: 'LIVE_STREAM_OFFLINE', reason: 'Premieres in 2 hours' },
+  ]) {
+    const kept = served({ answer: () => 'plays', first: 'refused' });
+    kept.player.response = { playabilityStatus: status };
+    kept.run(10000);
+    assert.deepEqual(kept.asked, [], status.reason);
+    assert.ok(!kept.watching());
+  }
+  // The rate limit's message is no such thing, with its link or without, and
+  // nor is any refusal of a video YouTube has just called playable.
+  for (const status of ['UNPLAYABLE', 'ERROR']) {
+    const limited = served({ answer: () => 'plays', first: 'refused' });
+    limited.player.response = { playabilityStatus: { status, reason: "This content isn't available, try again later." } };
+    limited.run(5000);
+    assert.deepEqual(limited.asked, ['channel'], status);
+  }
+  const translated = served({ answer: () => 'plays', first: 'refused' });
+  translated.player.response = { playabilityStatus: { status: 'UNPLAYABLE', reason: 'Konten ini tidak tersedia, coba lagi nanti.' } };
+  translated.run(5000);
+  assert.deepEqual(translated.asked, ['channel']);
+  const turned = served({ answer: only('oaeb', () => ({ playabilityStatus: { status: 'ERROR', reason: 'Konten tidak tersedia' } })) });
+  turned.run(20000);
+  assert.deepEqual(turned.asked, ['channel', 'oaeb']);
+
+  // Another video takes back what was asked for the last one, whether it was
+  // still waiting or given up on, and has a whole budget of its own.
+  for (const left of [1500, 20000]) {
+    const site = served({ answer: (marker, id) => (id === 'v1' ? (left === 1500 ? null : unplayable) : only('oaeb')(marker)) });
+    site.run(left);
+    const before = site.asked.length;
+    assert.equal(before, left === 1500 ? 1 : 4);
+    site.fire('yt-navigate-start');
+    assert.equal(site.agent(), marked('channel'));
+    site.run(left + 2000);
+    Object.assign(site.player, { id: 'v2', state: 3, time: 0, stats: { ...HOLD }, response: ok(false) });
+    site.fire('yt-navigate-finish');
+    // Long past the first video's wait: nothing of it is left to run out.
+    site.run(left + 20000);
+    assert.deepEqual(site.player.loads.slice(before), [['v2', 0], ['v2', 0]]);
+    assert.deepEqual(site.asked.slice(before), ['channel', 'oaeb']);
+    assert.ok(!site.watching());
+    // Counted from this video on.
+    assert.ok(site.notes.at(-1).elapsed_ms < 10000);
+    assert.equal(site.notes.at(-1).attempt, 2);
+  }
+
+  // A marker that was asked with but never played is not kept for the next
+  // video: the one that last played is, or the first where none did.
+  const untried = served({ answer: (marker) => (marker === 'channel' ? unplayable : null) });
+  untried.run(3000);
+  assert.deepEqual(untried.asked, ['channel', 'oaeb']);
+  untried.fire('yt-navigate-start');
+  assert.equal(untried.agent(), marked('channel'));
+  const proven = served({ answer: (marker, id) => (id === 'v1' ? only('oaeb')(marker) : null) });
+  proven.run(5000);
+  assert.ok(!proven.watching());
+  proven.fire('yt-navigate-start');
+  Object.assign(proven.player, { id: 'v2', state: 3, time: 0, stats: { ...HOLD }, response: ok(true) });
+  proven.fire('yt-navigate-finish');
+  proven.run(7000);
+  assert.equal(proven.agent(), marked('eafg'));
+  proven.fire('yt-navigate-start');
+  assert.equal(proven.agent(), marked('oaeb'));
+
+  // The same video opened again from another page is a new visit; the page's
+  // own first navigation, which no start announced, is not.
+  for (const again of ['held', 'refused']) {
+    const site = served({ answer: only('none') });
+    site.run(20000);
+    assert.deepEqual(site.asked, ['channel', 'oaeb', 'eafg', 'none']);
+    site.fire('yt-navigate-start');
+    site.context.location.pathname = '/';
+    site.fire('yt-navigate-finish');
+    site.run(22000);
+    site.fire('yt-navigate-start');
+    site.context.location.pathname = '/watch';
+    Object.assign(site.player, again === 'held'
+      ? { state: 3, time: 0, stats: { ...HOLD }, response: ok(true) }
+      : { state: -1, time: 0, stats: {}, response: unplayable() });
+    site.fire('yt-navigate-finish');
+    site.run(40000);
+    assert.equal(site.asked.at(-1), 'none', again);
+    assert.ok(site.asked.length > 4 && site.asked.length <= 8, again);
+    assert.equal(site.events().at(-1), 'marker_ok none', again);
+  }
+  const opened = served({ answer: () => unplayable });
+  opened.run(20000);
+  opened.context.location.search = '?v=v1';
+  opened.fire('yt-navigate-finish');
+  opened.run(40000);
+  assert.equal(opened.asked.length, 4);
+
+  // A navigation back to the same video does not take back the wait for a
+  // reload, which is still timed, with the marker it was asked with.
+  const same = served({ answer: (marker) => (marker === 'oaeb' ? 'plays' : null), first: 'refused' });
+  same.context.location.search = '?v=v1&list=x';
+  same.run(500);
+  assert.deepEqual(same.asked, ['channel']);
+  same.fire('yt-navigate-start');
+  same.run(750);
+  same.fire('yt-navigate-finish');
+  same.run(20000);
+  assert.deepEqual(same.asked, ['channel', 'oaeb']);
+  assert.ok(!same.watching());
+  const plain = served({ answer: (marker) => (marker === 'none' ? null : unplayable) });
+  plain.context.location.search = '?v=v1';
+  plain.run(5000);
+  assert.equal(plain.asked.at(-1), 'none');
+  plain.fire('yt-navigate-start');
+  plain.fire('yt-navigate-finish');
+  assert.equal(plain.agent(), AGENT);
+  plain.run(20000);
+  assert.equal(plain.asked.length, 4);
+  assert.deepEqual(plain.events().slice(-2), ['marker_timeout none', 'gave_up none']);
+
+  // A page left open for long still tells of each video.
+  const long = served({ answer: only('oaeb') });
+  for (let video = 1; video <= 30; video += 1) {
+    const heard = long.notes.length;
+    long.fire('yt-navigate-start');
+    Object.assign(long.player, { id: `n${video}`, state: -1, time: 0, stats: {}, response: unplayable() });
+    long.fire('yt-navigate-finish');
+    long.run(long.context.clock + 5000);
+    assert.equal(long.notes.at(-1).event, 'marker_ok', `video ${video}`);
+    assert.ok(long.notes.length > heard, `video ${video}`);
+  }
+
+  // What is told of it: names and numbers from a closed set, never the page's.
+  const told = served({ answer: only('oaeb', () => unplayable({ videoId: 'dQw4w9WgXcQ' })) });
+  told.player.id = 'dQw4w9WgXcQ';
+  told.run(20000);
+  assert.deepEqual(told.notes.map(({ event }) => event), ['marker_rejected', 'marker_try', 'marker_rejected', 'marker_try', 'marker_ok']);
+  for (const note of told.notes) {
+    assert.deepEqual(Object.keys(note), ['event', 'marker', 'attempt', 'of', 'status', 'elapsed_ms']);
+    assert.ok(['none', ...MARKERS].includes(note.marker));
+    assert.ok(note.of === 4 && note.attempt <= 4 && Number.isInteger(note.elapsed_ms));
+    assert.ok(!/dQw4w9WgXcQ|http|Mozilla|available/.test(JSON.stringify(note)));
+  }
+  // A video that starts as it is, unmarked by any answer, is not worth telling.
+  const quiet = youtube();
+  Object.assign(quiet.player, { state: 1, stats: PLAYING });
+  quiet.at(250);
+  quiet.player.time = 1;
+  quiet.at(500);
+  assert.ok(!quiet.watching());
+  assert.deepEqual(quiet.notes, []);
+
+  // The page's own data was inlined, so no marker reached it: its hold asks
+  // with the marker in use first, and a hold of the answer moves on.
   const page = youtube();
   assert.equal(page.agent(), marked('channel'));
   assert.ok(page.watching());
@@ -672,60 +984,37 @@ const playerText = () => JSON.stringify({
   page.at(1000);
   assert.equal(page.agent(), marked('channel'));
   assert.deepEqual(page.player.loads, [['v1', 0]]);
-  page.at(2000);
-  page.at(3000);
-  assert.equal(page.agent(), marked('lactmilli'));
+  page.at(1250);
+  page.at(2250);
+  assert.equal(page.agent(), marked('oaeb'));
   assert.equal(page.player.loads.length, 2);
+  Object.assign(page.player, { time: 0.5, state: 1, stats: PLAYING });
+  page.at(2500);
+  assert.ok(!page.watching());
   // The marker that played is kept for the page's next video, and the old
   // player is not reloaded while the next one loads.
   page.fire('yt-navigate-start');
-  assert.equal(page.agent(), marked('lactmilli'));
+  assert.equal(page.agent(), marked('oaeb'));
+  Object.assign(page.player, { time: 0, state: 3, stats: { ...HOLD } });
   page.at(3500);
   page.at(4600);
   assert.equal(page.player.loads.length, 2);
+  // Data that marker's request brought is held: it is not asked with again.
+  Object.assign(page.player, { id: 'v2', response: ok(true) });
   page.fire('yt-navigate-finish');
-  // Every marker held: the list starts over once, then the page is left unmarked.
-  for (const [ms, marker] of [[4000, 'yahi'], [5000, 'inline'], [6000, 'channel'], [7000, 'lactmilli'], [8000, 'yahi'], [9000, 'inline']]) {
-    page.at(ms);
-    page.at(ms + 1000);
-    assert.equal(page.agent(), marked(marker), marker);
-  }
-  page.at(10000);
-  page.at(11000);
-  assert.equal(page.agent(), AGENT);
-  assert.equal(page.player.loads.length, 8);
-  assert.ok(!page.watching());
-  page.fire('yt-navigate-finish');
-  assert.ok(!page.watching());
+  page.at(4750);
+  page.at(5750);
+  assert.equal(page.agent(), marked('eafg'));
+  assert.deepEqual(page.player.loads.at(-1), ['v2', 0]);
 
-  // Data YouTube fetched ahead of a click is retried with the kept marker;
-  // when no edited response ever shows the tag, no marker can help, so after
-  // two retries the hold is left and the marker kept.
-  const clicked = youtube();
-  clicked.at(0);
-  clicked.at(1000);
-  clicked.at(2000);
-  clicked.at(3000);
-  assert.equal(clicked.agent(), marked('lactmilli'));
-  Object.assign(clicked.player, { time: 0.5, state: 1, stats: PLAYING });
-  clicked.at(3250);
-  assert.ok(!clicked.watching());
-  const untagged = { playabilityStatus: { status: 'OK' }, playbackTracking: { videostatsPlaybackUrl: { baseUrl: 'https://www.youtube.com/api/stats/playback?referrer=https%3A%2F%2Fwww.youtube.com%2F' } } };
-  Object.assign(clicked.player, { id: 'v2', time: 0, state: 3, stats: HOLD, response: untagged });
-  clicked.player.loadVideoById = function (id, start) { this.loads.push([id, start]); };
-  clicked.fire('yt-navigate-finish');
-  clicked.at(4000);
-  clicked.at(5000);
-  assert.equal(clicked.agent(), marked('lactmilli'));
-  assert.deepEqual(clicked.player.loads.slice(2), [['v2', 0]]);
-  clicked.at(6000);
-  clicked.at(7000);
-  assert.equal(clicked.agent(), marked('lactmilli'));
-  assert.deepEqual(clicked.player.loads.slice(2), [['v2', 0], ['v2', 0]]);
-  clicked.at(8000);
-  clicked.at(9000);
-  assert.equal(clicked.agent(), marked('lactmilli'));
-  assert.equal(clicked.player.loads.length, 4);
+  // Where answers take long the video may too, so its hold is given twice that.
+  const distant = served({ answer: () => 'holds', latency: 1500 });
+  distant.run(1250);
+  assert.equal(distant.asked.length, 1);
+  distant.run(2750 + 2750);
+  assert.equal(distant.asked.length, 1);
+  distant.run(2750 + 3250);
+  assert.equal(distant.asked.length, 2);
 
   // A video nobody asked to play, or one in a hidden page, is never reloaded:
   // only a page in view whose player is trying to play can be held.
@@ -747,36 +1036,6 @@ const playerText = () => JSON.stringify({
     assert.deepEqual(stopped.player.loads, paused ? [] : [['v1', 0]], `paused ${paused}`);
   }
 
-  // A player this reloaded is unstarted until the new request is answered:
-  // that wait is not a hold, so the marker is not moved on from it.
-  const reloaded = youtube();
-  reloaded.player.querySelector = (selector) => (selector === 'video' ? { paused: false } : null);
-  reloaded.player.loadVideoById = function (id, start) { this.loads.push([id, start]); this.state = -1; };
-  reloaded.at(0);
-  reloaded.at(1000);
-  assert.deepEqual(reloaded.player.loads, [['v1', 0]]);
-  for (let ms = 1250; ms <= 3500; ms += 250) { reloaded.at(ms); }
-  assert.equal(reloaded.player.loads.length, 1);
-  assert.equal(reloaded.agent(), marked('channel'));
-  // Once it buffers again, a hold counts as before.
-  Object.assign(reloaded.player, { state: 3, response: TAGGED });
-  reloaded.at(3750);
-  reloaded.at(4750);
-  assert.equal(reloaded.player.loads.length, 2);
-  assert.equal(reloaded.agent(), marked('lactmilli'));
-
-  // Once the reloaded player has started, a stop and a new request to play
-  // count as a hold again.
-  const resumed = youtube();
-  resumed.player.querySelector = (selector) => (selector === 'video' ? { paused: false } : null);
-  resumed.player.loadVideoById = function (id, start) { this.loads.push([id, start]); };
-  resumed.at(0);
-  resumed.at(1000);
-  resumed.at(1250);
-  resumed.player.state = -1;
-  resumed.at(2250);
-  assert.equal(resumed.player.loads.length, 2);
-
   // A seek during a hold moves the time but has not started the video.
   const sought = youtube();
   sought.at(0);
@@ -786,17 +1045,27 @@ const playerText = () => JSON.stringify({
   sought.at(1250);
   assert.deepEqual(sought.player.loads, [['v1', 0]]);
 
-  // Playback asked for after watching ended is watched again.
+  // Playback asked for after watching ended is watched again, from where it is.
   const late = youtube();
   late.player.state = -1;
   for (let ms = 0; ms <= 61000; ms += 1000) { late.at(ms); }
   assert.ok(!late.watching());
-  late.player.state = 3;
+  Object.assign(late.player, { state: 3, time: 50 });
   late.fire('play');
   assert.ok(late.watching());
   late.at(62000);
   late.at(63000);
-  assert.deepEqual(late.player.loads, [['v1', 0]]);
+  assert.deepEqual(late.player.loads, [['v1', 50]]);
+
+  // A page finishing its first navigation takes nothing back: neither the
+  // answer it waits for nor the time the video was to start at.
+  const finishing = served({ answer: only('channel'), latency: 2000 });
+  finishing.player.time = 42;
+  finishing.run(1250);
+  assert.deepEqual(finishing.player.loads, [['v1', 42]]);
+  finishing.fire('yt-navigate-finish');
+  finishing.run(3000);
+  assert.equal(finishing.asked.length, 1);
 
   // A navigation that never finished guards the player only for a while,
   // and not past playback asked for again.
@@ -816,7 +1085,7 @@ const playerText = () => JSON.stringify({
   assert.deepEqual(replayed.player.loads, [['v1', 0]]);
 
   // The player's hold event ends the wait at once when its stats show the
-  // hold, under the same retry and marker rules as the poll.
+  // hold, under the same budget as the poll.
   const announced = youtube();
   announced.find();
   assert.ok(!announced.finding());
@@ -844,23 +1113,22 @@ const playerText = () => JSON.stringify({
   unstarted.at(1000);
   assert.deepEqual(unstarted.player.loads, [['v1', 0]]);
 
-  // Not while a reload of its own is pending, and once per video: later
-  // holds of that video wait for the poll.
-  const pendingReload = youtube();
+  // Not while a reload is unanswered, and once per video: later holds of
+  // that video wait for the poll.
+  const pendingReload = served({ answer: () => 'holds', latency: 400 });
   pendingReload.find();
-  pendingReload.at(0);
-  pendingReload.at(1000);
-  assert.equal(pendingReload.player.loads.length, 1);
+  pendingReload.run(1250);
+  assert.equal(pendingReload.asked.length, 1);
   pendingReload.signal();
-  assert.equal(pendingReload.player.loads.length, 1);
-  pendingReload.at(1250);
+  assert.equal(pendingReload.asked.length, 1);
+  pendingReload.run(1750);
   pendingReload.signal();
-  assert.equal(pendingReload.player.loads.length, 2);
-  pendingReload.at(1500);
+  assert.equal(pendingReload.asked.length, 2);
+  pendingReload.run(2500);
   pendingReload.signal();
-  assert.equal(pendingReload.player.loads.length, 2);
-  pendingReload.at(2500);
-  assert.equal(pendingReload.player.loads.length, 3);
+  assert.equal(pendingReload.asked.length, 2);
+  pendingReload.run(3750);
+  assert.equal(pendingReload.asked.length, 3);
 
   // A recreated player gets its own listener, from the look a navigation
   // starts or from the poll.
@@ -912,23 +1180,18 @@ const playerText = () => JSON.stringify({
   navigated.signal();
   assert.deepEqual(navigated.player.loads, [['v2', 0]]);
 
-  // Leaving a video and coming back gives it the event again, as it gives
-  // it its retries.
-  const revisit = youtube();
-  revisit.player.loadVideoById = function (id, start) { this.loads.push([id, start]); };
+  // Leaving a video and coming back gives it its budget, and the event, again.
+  const revisit = served({ answer: () => unplayable });
   revisit.find();
-  for (const ms of [0, 1000, 2000, 3000, 4000, 5000]) { revisit.at(ms); }
-  assert.equal(revisit.player.loads.length, 2);
-  revisit.signal();
-  assert.equal(revisit.player.loads.length, 2);
-  revisit.fire('yt-navigate-start');
-  revisit.player.id = 'v2';
-  revisit.fire('yt-navigate-finish');
-  revisit.at(5250);
-  revisit.player.id = 'v1';
-  revisit.at(5500);
-  revisit.signal();
-  assert.equal(revisit.player.loads.length, 3);
+  revisit.run(20000);
+  assert.equal(revisit.asked.length, 4);
+  for (const id of ['v2', 'v1']) {
+    revisit.fire('yt-navigate-start');
+    Object.assign(revisit.player, { id, state: 3, stats: { ...HOLD }, response: ok(false) });
+    revisit.fire('yt-navigate-finish');
+    revisit.signal();
+  }
+  assert.deepEqual(revisit.player.loads.slice(4), [['v2', 0], ['v1', 0]]);
 
   // A page with no video looks for no player, unless a navigation may lead
   // to one; one that ends elsewhere stops the look.
@@ -957,31 +1220,14 @@ const playerText = () => JSON.stringify({
   assert.ok(beforeWatch.watching());
   assert.deepEqual(beforeWatch.player.loads, [['v1', 0]]);
 
-  // Each video has its own allowance of same-marker retries.
-  const revisited = youtube();
-  revisited.player.loadVideoById = function (id, start) { this.loads.push([id, start]); };
-  for (const ms of [0, 1000, 2000, 3000, 4000, 5000]) { revisited.at(ms); }
-  assert.equal(revisited.player.loads.length, 2);
-  revisited.fire('yt-navigate-start');
-  Object.assign(revisited.player, { id: 'v2' });
-  revisited.fire('yt-navigate-finish');
-  revisited.at(6000);
-  revisited.fire('yt-navigate-start');
-  Object.assign(revisited.player, { id: 'v1' });
-  revisited.fire('yt-navigate-finish');
-  revisited.at(7000);
-  revisited.at(8000);
-  assert.deepEqual(revisited.player.loads.at(-1), ['v1', 0]);
-  assert.equal(revisited.agent(), marked('channel'));
-
   const hidden = youtube();
   hidden.context.document.visibilityState = 'hidden';
-  hidden.player.response = { playabilityStatus: { status: 'UNPLAYABLE', reason: 'answer/3037019' } };
+  hidden.player.response = unplayable();
   for (let ms = 0; ms <= 61000; ms += 1000) { hidden.at(ms); }
   assert.deepEqual(hidden.player.loads, []);
   assert.ok(!hidden.watching());
   // Shown after the watch window: it is watched again from then on.
-  hidden.player.response = { playabilityStatus: { status: 'OK' } };
+  hidden.player.response = ok(false);
   hidden.context.document.visibilityState = 'visible';
   hidden.fire('visibilitychange');
   assert.ok(hidden.watching());
@@ -989,73 +1235,78 @@ const playerText = () => JSON.stringify({
   hidden.at(63000);
   assert.deepEqual(hidden.player.loads, [['v1', 0]]);
 
-  // A page that has played keeps playing hidden, so its next video's hold is
-  // real: a refused marker there moves on without the page being shown.
+  // A page that has played keeps playing hidden, so its next video's refusal
+  // is real and moves on without the page being shown.
   const music = youtube();
   music.at(0);
   Object.assign(music.player, { state: 1, time: 0.5, stats: PLAYING });
   music.at(250);
   assert.ok(!music.watching());
   music.context.document.visibilityState = 'hidden';
-  Object.assign(music.player, { id: 'v2', time: 0, state: -1, stats: HOLD, response: { playabilityStatus: { status: 'UNPLAYABLE', reason: 'answer/3037019' } } });
+  Object.assign(music.player, { id: 'v2', time: 0, state: -1, stats: HOLD, response: unplayable() });
   music.fire('yt-navigate-finish');
   music.at(1000);
   assert.deepEqual(music.player.loads, [['v2', 0]]);
-  assert.equal(music.agent(), marked('lactmilli'));
-  // The refused marker's successor was asked for, so its hold moves on.
-  music.player.state = 3;
-  music.at(2000);
-  music.at(3000);
-  assert.deepEqual(music.player.loads, [['v2', 0], ['v2', 0]]);
-  assert.equal(music.agent(), marked('yahi'));
-  // A hidden page's next video, fetched ahead, keeps the marker that played.
-  const next = youtube();
-  for (const ms of [0, 1000, 2000, 3000]) { next.at(ms); }
-  assert.equal(next.agent(), marked('lactmilli'));
-  Object.assign(next.player, { time: 0.5, state: 1, stats: PLAYING });
-  next.at(3250);
-  next.context.document.visibilityState = 'hidden';
-  Object.assign(next.player, { id: 'v2', time: 0, state: 3, stats: HOLD, response: { playabilityStatus: { status: 'OK' } } });
-  next.fire('yt-navigate-finish');
-  next.at(4000);
-  next.at(5000);
-  assert.equal(next.agent(), marked('lactmilli'));
-  assert.deepEqual(next.player.loads.slice(2), [['v2', 0]]);
+  assert.equal(music.agent(), marked('channel'));
+  // So does one hidden before its first video was seen to play.
+  for (const next of [{ state: -1, stats: {}, response: unplayable() }, { state: 3, stats: { ...HOLD }, response: ok(false) }]) {
+    const away = youtube();
+    away.context.document.visibilityState = 'hidden';
+    away.at(0);
+    Object.assign(away.player, { state: 1, time: 0.5, stats: PLAYING });
+    away.at(250);
+    assert.ok(!away.watching());
+    Object.assign(away.player, { id: 'v2', time: 0, ...next });
+    away.fire('yt-navigate-finish');
+    away.at(1000);
+    away.at(2000);
+    assert.deepEqual(away.player.loads, [['v2', 0]]);
+  }
+  // A hidden page's next video, fetched ahead, is asked for with the marker
+  // that played.
+  const ahead = served({ answer: only('oaeb') });
+  ahead.run(5000);
+  assert.ok(!ahead.watching());
+  ahead.context.document.visibilityState = 'hidden';
+  Object.assign(ahead.player, { id: 'v2', time: 0, state: 3, stats: { ...HOLD }, response: ok(false) });
+  ahead.fire('yt-navigate-finish');
+  ahead.run(8000);
+  assert.deepEqual(ahead.asked, ['channel', 'oaeb', 'oaeb']);
 
   // A playlist's video is reloaded through the playlist, so the player keeps
   // its list and place; a mix, which the player holds no list for, a list
   // whose place is another video, and a player that cannot reload a playlist
   // reload the video alone.
-  const listed = (list, index, items, loadPlaylist) => {
-    const page = youtube();
-    page.player.time = 7;
-    Object.assign(page.player, {
+  const inList = (list, index, items, loadPlaylist) => {
+    const site = youtube();
+    site.player.time = 7;
+    Object.assign(site.player, {
       playlists: [],
       getPlaylistId() { return list; },
       getPlaylistIndex() { return index; },
       getPlaylist() { return items; },
-      loadPlaylist: loadPlaylist ?? function (options) { this.playlists.push(options); this.response = TAGGED; },
+      loadPlaylist: loadPlaylist ?? function (options) { this.playlists.push(options); this.response = ok(true); },
     });
-    page.at(0);
-    page.at(1000);
-    return page.player;
+    site.at(0);
+    site.at(1000);
+    return site.player;
   };
-  const playlist = listed('PL1', 1, ['v0', 'v1', 'v2']);
+  const playlist = inList('PL1', 1, ['v0', 'v1', 'v2']);
   assert.equal(JSON.stringify(playlist.playlists), JSON.stringify([{ list: 'PL1', index: 1, startSeconds: 7 }]));
   assert.deepEqual(playlist.loads, []);
-  for (const [list, index, items] of [[null, -1, undefined], ['PL1', 0, ['v0', 'v1']], ['PL1', 1, undefined]]) {
-    const player = listed(list, index, items);
-    assert.deepEqual(player.playlists, [], `${list} ${index}`);
-    assert.deepEqual(player.loads, [['v1', 7]], `${list} ${index}`);
+  for (const alone of [
+    inList(null, 0, null),
+    inList('PL1', 1, ['v0', 'v9']),
+    inList('PL1', 1, ['v0', 'v1'], () => { throw new Error('no list'); }),
+  ]) {
+    assert.deepEqual(alone.loads, [['v1', 7]]);
+    assert.deepEqual(alone.playlists, []);
   }
-  const failing = listed('PL1', 1, ['v0', 'v1'], () => { throw new Error('no playlist'); });
-  assert.deepEqual(failing.loads, [['v1', 7]]);
 
-  // A server-inserted ad is not a hold, and a video that has started is left alone.
+  // A server-inserted ad and a started video are never reloaded.
   const ad = youtube();
-  ad.player.stats = { ...ad.player.stats, debug_info: 'SSAP, AD, s:49' };
+  ad.player.stats = { ...HOLD, debug_info: 'SSAP, AD, s:12' };
   for (let ms = 0; ms <= 5000; ms += 250) { ad.at(ms); }
-  assert.equal(ad.agent(), marked('channel'));
   assert.deepEqual(ad.player.loads, []);
   ad.player.time = 0.5;
   ad.at(5250);
@@ -1065,23 +1316,16 @@ const playerText = () => JSON.stringify({
   for (let ms = 0; ms <= 3000; ms += 250) { started.at(ms); }
   assert.deepEqual(started.player.loads, []);
 
-  // YouTube's blocker error moves on at once; a URL start time is kept.
+  // A refusal moves on at once; the video's start time is kept.
   const refused = youtube();
-  refused.player.stats = {};
-  refused.player.time = 42;
-  refused.player.response = { playabilityStatus: { status: 'UNPLAYABLE', errorScreen: { text: 'see support.google.com/youtube/answer/3037019' } } };
+  Object.assign(refused.player, { stats: {}, time: 42, response: unplayable() });
   refused.at(0);
   assert.deepEqual(refused.player.loads, [['v1', 42]]);
-  assert.equal(refused.agent(), marked('lactmilli'));
-  // Even on data no marker reached, and again on the next.
-  refused.player.response = { playabilityStatus: { status: 'UNPLAYABLE', errorScreen: { text: 'see support.google.com/youtube/answer/3037019' } } };
-  refused.at(250);
-  assert.equal(refused.agent(), marked('yahi'));
 
   // Premium is never marked, even before the first sample.
   const early = youtube({ prelude: 'var ytInitialData = { logo: "PREMIUM" };' });
   assert.equal(early.agent(), AGENT);
-  // Premium is never marked; a fresh context from YouTube is marked again.
+  // A fresh context from YouTube is marked again.
   const premium = youtube();
   vm.runInContext('var ytInitialData = { logo: "PREMIUM" };', premium.context);
   premium.at(0);
@@ -1094,16 +1338,9 @@ const playerText = () => JSON.stringify({
   fresh.fire('DOMContentLoaded');
   assert.ok(fresh.watching());
 
-  // A hyphenated marker is written as named; a name the page cannot write is skipped.
-  {
-    const context = { console, URLSearchParams, location: { pathname: '/watch', search: '' }, document: { readyState: 'complete', visibilityState: 'visible', addEventListener() {}, getElementById: () => null }, setInterval: () => 1, clearInterval() {} };
-    vm.createContext(context);
-    vm.runInContext(files.map(source).join('\n'), context);
-    context.zephiumPlayerMarker('-x Upper lact-milli2 inline', 'buffer_health_seconds=0.00 s|resolution=0x0', '', '1000', 'a.b=c', '', 'a.b*=t');
-    vm.runInContext(`var ytcfg = { data_: {}, get(key) { return this.data_[key]; }, set(values) { Object.assign(this.data_, values); } };
-      ytcfg.set({ INNERTUBE_CONTEXT: { client: { userAgent: ${JSON.stringify(AGENT)} } } });`, context);
-    assert.equal(vm.runInContext('ytcfg.get("INNERTUBE_CONTEXT").client.userAgent', context), marked('lact-milli2'));
-  }
+  // Names are taken once each, in order; one that could be anything else is skipped.
+  const names = youtube({ markers: ["oaeb';alert(1)//", 'a b', 'x\n', '', 'x'.repeat(33), 7, null, 'lact-milli_2', 'lact-milli_2', 'oaeb'] });
+  assert.equal(names.agent(), marked('lact-milli_2'));
 
   // Arguments it cannot read leave the page untouched.
   const context = { console, URLSearchParams, document: { addEventListener() {} }, location: { pathname: '/watch', search: '' } };
@@ -1111,12 +1348,15 @@ const playerText = () => JSON.stringify({
   vm.runInContext(files.map(source).join('\n'), context);
   for (const args of [
     ['', 'a=b', '', '1000', 'x=y', '', 'a*=t'],
-    ['channel', 'nonsense', '', '1000', 'x=y', '', 'a*=t'],
-    ['channel', 'a=b', '', 'soon', 'x=y', '', 'a*=t'],
-    ['channel', 'a=b', '', '1000', 'premium', '', 'a*=t'],
-    ['channel', 'a=b', '', '1000', 'x=y', '', 'a=t'],
-    ['channel', 'a=b', '', '1000', 'x=y', ''],
-    ['channel', 'a=b', '', '1000', 'x=y', '', 'a*=t', 'on-hold'],
+    ['channel', 'a=b', '', '1000', 'x=y', '', 'a*=t'],
+    ['[]', 'a=b', '', '1000', 'x=y', '', 'a*=t'],
+    ['{"0":"channel"}', 'a=b', '', '1000', 'x=y', '', 'a*=t'],
+    ['["channel"]', 'nonsense', '', '1000', 'x=y', '', 'a*=t'],
+    ['["channel"]', 'a=b', '', 'soon', 'x=y', '', 'a*=t'],
+    ['["channel"]', 'a=b', '', '1000', 'premium', '', 'a*=t'],
+    ['["channel"]', 'a=b', '', '1000', 'x=y', '', 'a=t'],
+    ['["channel"]', 'a=b', '', '1000', 'x=y', ''],
+    ['["channel"]', 'a=b', '', '1000', 'x=y', '', 'a*=t', 'on-hold'],
   ]) {
     context.zephiumPlayerMarker(...args);
     assert.equal(Object.getOwnPropertyDescriptor(vm.runInContext('globalThis', context), 'ytcfg'), undefined, args.join(','));

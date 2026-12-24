@@ -106,7 +106,9 @@ fn native_windows_peek_click_probe() {
         .build(&window)
         .unwrap();
     until(|| ask(&view, "window.ready===1") == "true", 10);
-    let hearing = presses.hear(&view.webview()).expect("presses are heard");
+    let hearing = presses
+        .hear(&view.webview(), false)
+        .expect("presses are heard");
     listen(&view.webview(), Rc::new(|| true));
     let settled = std::time::Instant::now() + std::time::Duration::from_millis(400);
     until(|| std::time::Instant::now() > settled, 5);

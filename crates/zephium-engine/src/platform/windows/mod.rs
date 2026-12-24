@@ -45,6 +45,7 @@ mod automatic_pip;
 pub(crate) mod link_presses;
 mod page_script;
 pub(crate) mod page_shot;
+pub(crate) mod player_notes;
 pub(crate) use page_script::{
     call as protocol_call, evaluate_isolated, evaluate_passively, IsolatedScript,
 };

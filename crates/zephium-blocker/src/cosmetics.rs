@@ -41,8 +41,8 @@ pub struct CosmeticReport {
     /// Scriptlet rules left out: generic, overlong, or a hostname form the
     /// program cannot key.
     pub unsupported_scriptlet_rules: usize,
-    /// Markers left out of Zephium's player-marker rules because no admitted
-    /// uBlock Origin rule both edits on and strips them.
+    /// Markers Zephium's player-marker rules ship with that are not used,
+    /// because no admitted uBlock Origin rule both edits on and strips them.
     pub dropped_player_markers: usize,
 }
 
@@ -293,7 +293,7 @@ impl CosmeticPolicy {
         data.controls.sort();
         data.controls.dedup();
         data.report.dropped_player_markers =
-            crate::scriptlets::keep_edited_markers(&mut data.scriptlets);
+            crate::scriptlets::follow_edited_markers(&mut data.scriptlets);
         data.scriptlets.sort();
         data.scriptlets.dedup();
         Self::from_data(data, None)
@@ -393,7 +393,8 @@ impl CosmeticPolicy {
         // A stored policy holds only the markers its own edits support, as
         // compiling leaves it.
         let mut guarded = data.scriptlets.clone();
-        if crate::scriptlets::keep_edited_markers(&mut guarded) != 0 || guarded != data.scriptlets {
+        if crate::scriptlets::follow_edited_markers(&mut guarded) != 0 || guarded != data.scriptlets
+        {
             return Err(CosmeticError::InvalidPolicy);
         }
         let mut generic = Vec::new();
@@ -1096,7 +1097,7 @@ mod tests {
             r#"www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, [?.createCommentParams].context.client.userAgent=repl({"regex":"/; (lactmilli)\b/"\,"replacement":""}))"#,
             "\n",
         );
-        let marker = r"www.youtube.com##+js(zephium-player-marker, lactmilli, buffer_health_seconds=0.00 s|resolution=0x0, debug_info^=SSAP\, AD, 1000, a.b=c, support.google.com/x, a.b*=t)";
+        let marker = r#"www.youtube.com##+js(zephium-player-marker, ["lactmilli"], buffer_health_seconds=0.00 s|resolution=0x0, debug_info^=SSAP\, AD, 1000, a.b=c, support.google.com/x, a.b*=t)"#;
         let policy = CosmeticPolicy::compile_with_trust([
             (edits, crate::ScriptletTrust::Trusted),
             (marker, crate::ScriptletTrust::Zephium),

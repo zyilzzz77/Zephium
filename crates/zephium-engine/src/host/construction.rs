@@ -3080,7 +3080,8 @@ impl EngineHost {
             #[cfg(target_os = "windows")]
             _link_hearing: {
                 use wry::WebViewExtWindows;
-                link_presses.hear(&view.webview())
+                let logged = !matches!(partition, Partition::Ephemeral(_));
+                link_presses.hear(&view.webview(), logged)
             },
             automatic_pip_after_fullscreen: std::cell::RefCell::new(None),
             favicon_watch: Cell::new(0),

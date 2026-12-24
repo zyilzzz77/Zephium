@@ -128,6 +128,7 @@ impl EngineHost {
         let (Some(source), Some(digest)) = (source, wanted) else {
             return;
         };
+        crate::platform::imp::player_notes::follow(&source);
         self.scriptlets.adds += 1;
         let add = self.scriptlets.adds;
         let core = view.webview();
@@ -192,6 +193,9 @@ impl EngineHost {
             .iter()
             .filter_map(|(id, partition)| (partition.profile() == profile).then_some(*id))
             .collect();
+        if let Some(source) = &source {
+            crate::platform::imp::player_notes::follow(source);
+        }
         let mut pending = Vec::new();
         for id in ids {
             let Some(observed) = self.views.get(&id) else {

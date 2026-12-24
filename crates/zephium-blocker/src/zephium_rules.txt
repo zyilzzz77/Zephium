@@ -39,24 +39,25 @@
 ! YouTube holds a video with no buffer before it starts when its ads are
 ! blocked, unless the player's client carries one of the markers uBlock
 ! Origin's quick fixes key their player-request edits on; those edits come
-! from the quick fixes themselves. Markers in order; the hold as the player's
-! stats show it, unless a server-inserted ad is playing; how long a hold lasts
-! before the next marker; a Premium page, which is never marked; and the text
-! of the playability error YouTube shows a blocker; and the tag the quick
-! fixes' referer edit leaves in the response's tracking URL, without which a
-! hold is on data no marker reached and is retried once with the same marker;
-! and the player event that announces a hold, which ends the wait at once.
-! A marker no admitted quick fix edits on and strips is left out when compiling.
+! from the quick fixes themselves. Sometimes it refuses the video instead:
+! "This content isn't available, try again later".
+!
+! The markers here are those of the quick fixes as of 2026-12-23, in their
+! order. Compiling keeps those the lists in use edit on and strip, and puts any
+! others of theirs after them, so they follow uBlock Origin's changes; all of
+! these are kept only when the lists' rules cannot be read. oaeb comes before
+! the bundled lists' yahi and inline, which were held on 2026-11-17, as channel
+! was, while 18 of 18 videos played on oaeb (macOS). Then: the hold as the player's stats show it, unless a
+! server-inserted ad is playing; how long a hold lasts before the next marker;
+! a Premium page, which is never marked; the help page YouTube's refusal of a
+! blocker links to; the tag the quick fixes' referer edit leaves in the
+! response's tracking URL, which shows a marker reached that data; the player
+! event that announces a hold, which ends the wait at once; and words of the
+! refusal, for one without its link, in English and Indonesian: in any other
+! language only the link tells it.
 ! Evidence, 2026-11-06, 5 videos x 5 runs, macOS: Brave marked 18/18 not held,
-! unmarked 7/7 held; Zephium unmarked 25/25 held, stall median 8.5 s. On a
-! direct load the first quick-fix marker, channel, was held in every run and
-! lactmilli never (Brave 28/28 runs ended on lactmilli), so lactmilli comes
-! first. The player raised onSnackbarMessage at every hold the listener was on
-! in time (7 of 9 loads, the other 2 before it attached), about 1.5 s before
-! the poll acted, and never on a load that played.
-! 2026-11-17: the quick fixes replaced lactmilli with oaeb, and channel, yahi
-! and inline were all held (macOS, 3 runs, main: every first video held
-! 16.5 to 18.3 s); oaeb comes next, so either list's working marker is first.
-! With it, 18 of 18 videos played on oaeb with no other marker tried, the
-! first one after a consent answer with no hold.
-www.youtube.com##+js(zephium-player-marker, lactmilli oaeb channel yahi inline, buffer_health_seconds=0.00 s|resolution=0x0, debug_info^=SSAP\, AD, 1000, ytInitialData.topbar.desktopTopbarRenderer.logo.topbarLogoRenderer.iconImage.iconType=YOUTUBE_PREMIUM_LOGO, support.google.com/youtube/answer/3037019, playbackTracking.videostatsPlaybackUrl.baseUrl*=reloadxhr, onSnackbarMessage)
+! unmarked 7/7 held; Zephium unmarked 25/25 held, stall median 8.5 s. The
+! player raised onSnackbarMessage at every hold the listener was on in time
+! (7 of 9 loads), about 1.5 s before the poll acted, and never on a load that
+! played.
+www.youtube.com##+js(zephium-player-marker, ["channel"\,"oaeb"\,"eafg"], buffer_health_seconds=0.00 s|resolution=0x0, debug_info^=SSAP\, AD, 1000, ytInitialData.topbar.desktopTopbarRenderer.logo.topbarLogoRenderer.iconImage.iconType=YOUTUBE_PREMIUM_LOGO, support.google.com/youtube/answer/3037019, playbackTracking.videostatsPlaybackUrl.baseUrl*=reloadxhr, onSnackbarMessage, try again later|coba lagi nanti)

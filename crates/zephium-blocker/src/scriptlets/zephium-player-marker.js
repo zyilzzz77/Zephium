@@ -1,6 +1,14 @@
-// Zephium's own scriptlet, run only from Zephium's built-in rules: puts a marker into YouTube's client user agent, which the player-request edits of uBlock Origin's quick fixes are keyed on, and moves to the next marker when the player holds a video with no buffer before it starts. A hold counts against a marker only when the held data came from a request the quick fixes edited, which their tag in the response's `path*=text` shows; other data, inlined in the page or fetched by YouTube ahead of a click, is retried with the same marker, at most twice per video. A player counts as trying to play while playing or buffering, or unstarted with its video asked to play, as after a consent dialog stopped it. A playlist's video is reloaded through the playlist when the player holds that list, so its place there is kept. The marker that last played is kept for the page's next videos; when every marker has held, the list starts over once, then the page is left unmarked. Every value YouTube may change is an argument: the markers in order, the hold's stats fields (`key=value`, `|`-separated), the stats that excuse it (`key^=prefix`), how long a hold lasts before the next marker, a Premium page's `path=value`, text that marks a playability error as a block, and the response's tag of an edited request, and the player event that announces a hold, which ends the wait at once, once per video, when the player's stats show the hold. See docs/adblock.md.
-function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, requested, holdEvent) {
-    const names = String(markers ?? '').split(/\s+/).filter((name) => /^[a-z0-9][a-z0-9-]*$/.test(name));
+// Zephium's own scriptlet, run only from Zephium's built-in rules: puts a marker into YouTube's client user agent, which the player-request edits of uBlock Origin's quick fixes are keyed on. When the player holds or is refused a video, it asks once with each marker, waiting for every answer, then once with none, and then leaves the video alone. It only marks and reloads: what strips ads runs beside it and is never touched, marked or not.
+function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, requested, holdEvent, busyText) {
+    let listed;
+    try {
+        listed = JSON.parse(String(markers ?? ''));
+    } catch (e) {
+        return;
+    }
+    const names = [...new Set(Array.isArray(listed) ? listed : [])]
+        .filter((name) => typeof name === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(name))
+        .slice(0, 8);
     const pairs = (spec, operator) => String(spec ?? '').split('|').map((pair) => {
         const at = pair.indexOf(operator);
         return at > 0 ? [pair.slice(0, at), pair.slice(at + operator.length)] : undefined;
@@ -10,6 +18,7 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
     const wait = Number(holdMs);
     const premiumAt = String(premium ?? '').indexOf('=');
     const blocked = String(blockText ?? '');
+    const busy = String(busyText ?? '').split('|').filter((words) => words !== '');
     const tagAt = String(requested ?? '').indexOf('*=');
     const announced = String(holdEvent ?? '');
     if (names.length === 0 || held.includes(undefined) || excused.includes(undefined) || !Number.isFinite(wait) || wait < 0 || premiumAt <= 0 || tagAt <= 0 || !/^[A-Za-z]*$/.test(announced)) {
@@ -20,15 +29,32 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
     const premiumPath = String(premium).slice(0, premiumAt).split('.');
     const premiumValue = String(premium).slice(premiumAt + 1);
     const platform = /^(Mozilla\/5\.0 \([^)]*)/;
-    // Watching ends a minute after a video is asked for: a hold that long is not one this can end.
+    // Watching ends a minute after a video was last asked for: a hold that long is not one this can end.
     const WATCH_MS = 60000;
     // A navigation that never finished, as one given up, stops guarding the player after this long.
     const NAVIGATE_MS = 10000;
-    let index = 0;
-    let restarted = false;
+    // How long YouTube has to answer a reload. Until then nothing is judged, however slow the line.
+    const ANSWER_MS = 7000;
+    // The least time between two reloads.
+    const SPACING_MS = 500;
+    // Reloads per video: one with each marker and one with none, and never more than this many,
+    // since YouTube allows a visitor only so many player requests an hour.
+    const BUDGET = Math.min(names.length + 1, 5);
+    const IDLE = 'IDLE';
+    const AWAITING_RESPONSE = 'AWAITING_RESPONSE';
+    const RETRY_COOLDOWN = 'RETRY_COOLDOWN';
+    const FALLBACK_MARKERLESS = 'FALLBACK_MARKERLESS';
+    const SUCCEEDED = 'SUCCEEDED';
+    const EXCLUDED_CAPTCHA = 'EXCLUDED_CAPTCHA';
+    const GAVE_UP = 'GAVE_UP';
+    // The marker in use, by its place in `names`; below zero none is.
+    let current = 0;
+    // The one that last played, which the next video is asked for with.
+    let proven = 0;
     // Whether a video on this page has really played: once one has, a hidden
     // page keeps playing the next, so a hold there is a real one.
     let played = false;
+    // Off for good on a Premium page.
     let active = true;
     let config;
     let original;
@@ -68,8 +94,8 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         if (active && isPremium()) {
             active = false;
         }
-        const marker = active && index < names.length ? names[index] : '';
-        written = marker === '' || !platform.test(original) ? original : original.replace(platform, `$1; ${marker}`);
+        const marker = active && current >= 0 ? names[current] : '';
+        written = marker === '' || !platform.test(original) ? original : original.replace(platform, (start) => `${start}; ${marker}`);
         target.userAgent = written;
     };
     const adopt = (value) => {
@@ -102,37 +128,109 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         return;
     }
 
-    const edited = (player) => {
-        try {
-            const value = read(player.getPlayerResponse?.(), tagPath);
-            return typeof value === 'string' && tag !== '' && value.includes(tag);
-        } catch (e) {
-            return false;
+    // The video on the page now and what was tried for it. Another video, or
+    // this one after another, starts anew with a whole budget.
+    let visit;
+    const begin = (id, base) => ({
+        id,
+        // Where the video was to start.
+        base,
+        began: Date.now(),
+        state: IDLE,
+        // The reload YouTube has not answered yet: its marker, when it was
+        // asked, and what the player held before.
+        flight: undefined,
+        // The markers still to ask with; settled at the first failure.
+        queue: undefined,
+        attempts: 0,
+        lastAt: undefined,
+        fallback: false,
+        // YouTube has said it can be played: whatever it says after a reload is about the request, not the video.
+        playable: false,
+        heldSince: undefined,
+        hold: wait,
+        hastened: false,
+        // What became of the last request was told.
+        told: false,
+        notes: 0,
+    });
+
+    // Tells the browser what was tried, for its log: names and numbers of this
+    // script's own, nothing of the page. No one need listen. The page can, so
+    // the event does not name the browser.
+    const note = (event, status) => {
+        if (visit.notes >= 20) {
+            return;
         }
+        visit.notes += 1;
+        try {
+            document.dispatchEvent(new CustomEvent('player-marker', {
+                detail: JSON.stringify({
+                    event,
+                    marker: current < 0 ? 'none' : names[current],
+                    attempt: visit.attempts,
+                    of: BUDGET,
+                    status: ['OK', 'UNPLAYABLE', 'LOGIN_REQUIRED', 'TIMEOUT'].includes(status) ? status : 'ERROR',
+                    elapsed_ms: Date.now() - visit.began,
+                }),
+            }));
+        } catch (e) {}
+    };
+    const tell = (event, status) => {
+        if (!visit.told) {
+            visit.told = true;
+            note(event, status);
+        }
+    };
+
+    const edited = (response) => {
+        const value = read(response, tagPath);
+        return typeof value === 'string' && tag !== '' && value.includes(tag);
     };
     const holds = (stats) => stats !== null && typeof stats === 'object'
         && held.every(([key, value]) => stats[key] === value)
         && !excused.some(([key, prefix]) => typeof stats[key] === 'string' && stats[key].startsWith(prefix));
-    const refused = (player) => {
-        if (blocked === '') {
-            return false;
-        }
+    // A captcha is for the person to answer, and asking again only makes more of them.
+    const captchaShown = () => {
         try {
-            const status = player.getPlayerResponse?.()?.playabilityStatus;
-            return status?.status === 'UNPLAYABLE' && JSON.stringify(status).includes(blocked);
+            const found = document.querySelector('#captcha, .g-recaptcha, #movie_player iframe[src*="recaptcha"], #player iframe[src*="recaptcha"], #error-screen iframe[src*="recaptcha"]');
+            return found !== null && found !== undefined && found.getClientRects?.().length !== 0;
         } catch (e) {
             return false;
         }
     };
+    // What an answer means: 'ok', 'refused' where another request may help,
+    // 'captcha', or 'final' for a video that is private, removed, kept from
+    // this country or for signed-in viewers, which no marker changes.
+    const judge = (answer) => {
+        if (answer.status === 'OK') {
+            return 'ok';
+        }
+        let text;
+        try {
+            text = JSON.stringify(answer);
+        } catch (e) {
+            return 'final';
+        }
+        const accused = blocked !== '' && text.includes(blocked);
+        if (/captcha/i.test(text) || (answer.status === 'LOGIN_REQUIRED' && accused) || captchaShown()) {
+            return 'captcha';
+        }
+        if (visit.playable && visit.attempts > 0) {
+            return 'refused';
+        }
+        return (answer.status === 'UNPLAYABLE' || answer.status === 'ERROR') && (accused || busy.some((words) => text.includes(words)))
+            ? 'refused'
+            : 'final';
+    };
     // An unstarted player whose video was asked to play waits on a hold too,
-    // as when a dialog stopped it and playback was asked for again; one this
-    // reloaded is unstarted until the new request is answered, which is no hold.
-    const trying = (player, state, id) => {
+    // as when a dialog stopped it and playback was asked for again.
+    const trying = (player, state) => {
         if (state === 1 || state === 3) {
             return true;
         }
         try {
-            return state === -1 && pending !== id && player.querySelector?.('video')?.paused === false;
+            return state === -1 && player.querySelector?.('video')?.paused === false;
         } catch (e) {
             return false;
         }
@@ -153,24 +251,76 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
     };
     let timer;
     let since;
-    let video;
-    let base;
-    let heldSince;
-    // The video this last reloaded, until its player starts again.
-    let pending;
-    // Reloads with the same marker on data no edited request returned, per
-    // video: past them the hold is left alone, since no marker can change it.
-    const RETRIES = 2;
-    let retries = 0;
-    let counted;
     let navigating;
-    // The video the last navigation left, and the one the player's event last
-    // ended a wait for.
+    // The video the last navigation left.
     let leaving;
-    let hastened;
     const stop = () => {
         clearInterval(timer);
         timer = undefined;
+    };
+    const finish = (state, event, status) => {
+        visit.state = state;
+        visit.flight = undefined;
+        if (event !== undefined) {
+            note(event, status);
+        }
+        stop();
+    };
+    // Another video is asked for with the marker that last played, or the
+    // first again where none did.
+    const restore = () => {
+        if (current !== proven) {
+            current = proven;
+            mark();
+        }
+    };
+    // Asks YouTube for the video again. What it said before is remembered
+    // first: the answer is whatever the player holds that is not that.
+    const ask = (player, response, state, event, status) => {
+        visit.attempts += 1;
+        visit.told = false;
+        visit.heldSince = undefined;
+        visit.lastAt = Date.now();
+        visit.state = state;
+        since = visit.lastAt;
+        visit.flight = { marker: current, at: visit.lastAt, before: response };
+        mark();
+        note(event, status);
+        try {
+            reload(player, visit.id, Math.max(0, Math.floor(visit.base)));
+        } catch (e) {
+            finish(GAVE_UP, 'gave_up', 'ERROR');
+        }
+    };
+    // The last request failed: the next marker, then none, then nothing more.
+    const advance = (player, response, status) => {
+        if (captchaShown()) {
+            finish(EXCLUDED_CAPTCHA, 'captcha_excluded', status);
+            return;
+        }
+        if (visit.queue === undefined) {
+            const first = Math.max(current, 0);
+            // From the marker in use on; one whose request already failed is not asked with again.
+            visit.queue = names.map((_, place) => (first + place) % names.length)
+                .slice(current >= 0 && edited(response) ? 1 : 0)
+                .slice(0, BUDGET - 1);
+        }
+        if (visit.queue.length === 0 && visit.fallback) {
+            finish(GAVE_UP, 'gave_up', status);
+            return;
+        }
+        if (visit.lastAt !== undefined && Date.now() - visit.lastAt < SPACING_MS) {
+            visit.state = RETRY_COOLDOWN;
+            return;
+        }
+        if (visit.queue.length > 0) {
+            current = visit.queue.shift();
+            ask(player, response, AWAITING_RESPONSE, 'marker_try', status);
+            return;
+        }
+        visit.fallback = true;
+        current = -1;
+        ask(player, response, FALLBACK_MARKERLESS, 'fallback_markerless', status);
     };
     const sample = (signalled = false) => {
         const guarded = navigating !== undefined && Date.now() - navigating < NAVIGATE_MS;
@@ -195,10 +345,14 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         let id;
         let now;
         let stats;
+        let state;
+        let response;
         try {
             id = player.getVideoData?.()?.video_id;
             now = Number(player.getCurrentTime?.() ?? 0);
             stats = player.getStatsForNerds?.();
+            state = player.getPlayerState?.();
+            response = player.getPlayerResponse?.();
         } catch (e) {
             return;
         }
@@ -207,21 +361,13 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         if (typeof id !== 'string' || id === '' || (guarded && (leaving === undefined || id === leaving))) {
             return;
         }
-        if (id !== video) {
-            video = id;
-            base = now;
-            heldSince = undefined;
+        if (visit === undefined || visit.id !== id) {
+            visit = begin(id, now);
+            restore();
+        } else if (visit.base === undefined) {
+            visit.base = now;
         }
-        if (id !== counted) {
-            counted = id;
-            retries = 0;
-            hastened = undefined;
-        }
-        // A seek moves the time too; only a player no longer held has started.
-        if (now - base > 0.1 && !holds(stats)) {
-            try {
-                played ||= player.getPlayerState?.() === 1;
-            } catch (e) {}
+        if (visit.state === GAVE_UP || visit.state === EXCLUDED_CAPTCHA) {
             stop();
             return;
         }
@@ -229,57 +375,81 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         // played, can be held: a hidden page that never played may wait to
         // start with the same stats, and a paused player, or an unstarted one
         // whose video was not asked to play, never was.
+        const { flight } = visit;
         if (document.visibilityState !== 'visible' && !played) {
-            heldSince = undefined;
-            return;
-        }
-        const refusing = refused(player);
-        let state;
-        try {
-            state = player.getPlayerState?.();
-        } catch (e) {
-            return;
-        }
-        const reloading = pending === id;
-        if (state === 1 || state === 3) {
-            pending = undefined;
-        }
-        if (!refusing && !(trying(player, state, id) && holds(stats))) {
-            heldSince = undefined;
-            return;
-        }
-        heldSince ??= Date.now();
-        const early = signalled && !reloading && (state === 1 || state === 3) && hastened !== id;
-        if (!refusing && !early && Date.now() - heldSince < wait) {
-            return;
-        }
-        if (early) {
-            hastened = id;
-        }
-        heldSince = undefined;
-        if (!refusing && !edited(player)) {
-            if (retries >= RETRIES) {
+            // Hidden while it loaded, the video may have started since.
+            if (state !== 1 || response === flight?.before || response?.playabilityStatus?.status !== 'OK' || !(now - visit.base > 0.1) || holds(stats)) {
+                visit.heldSince = undefined;
                 return;
             }
-            retries += 1;
-        } else if (index + 1 < names.length) {
-            index += 1;
-        } else if (!restarted) {
-            restarted = true;
-            index = 0;
-        } else {
-            active = false;
-            mark();
+            played = true;
+        }
+        if (flight !== undefined) {
+            // The player drops what it held as it asks again, and a new
+            // object is the answer; the old one, still there, says nothing.
+            if (response === null || typeof response !== 'object' || response === flight.before) {
+                if (Date.now() - flight.at >= ANSWER_MS) {
+                    visit.flight = undefined;
+                    tell('marker_timeout', 'TIMEOUT');
+                    advance(player, response, 'TIMEOUT');
+                }
+                return;
+            }
+            visit.flight = undefined;
+            // Where answers take long so does the video: its hold is given twice that.
+            visit.hold = Math.max(wait, Math.min(4000, 2 * (Date.now() - flight.at)));
+        }
+        const answer = response?.playabilityStatus;
+        if (answer === null || typeof answer !== 'object' || typeof answer.status !== 'string') {
+            visit.heldSince = undefined;
+            return;
+        }
+        const verdict = judge(answer);
+        if (verdict === 'captcha') {
+            finish(EXCLUDED_CAPTCHA, 'captcha_excluded', answer.status);
+            return;
+        }
+        if (verdict === 'final') {
+            tell('gave_up', answer.status);
             stop();
             return;
         }
-        mark();
-        pending = id;
-        try {
-            reload(player, id, Math.max(0, Math.floor(base)));
-        } catch (e) {
-            stop();
+        if (verdict === 'refused') {
+            tell('marker_rejected', answer.status);
+            advance(player, response, answer.status);
+            return;
         }
+        visit.playable = true;
+        // A seek moves the time too; only a player no longer held has started.
+        if (now - visit.base > 0.1 && !holds(stats)) {
+            played ||= state === 1;
+            if (visit.attempts > 0 || (current >= 0 && edited(response))) {
+                tell('marker_ok', 'OK');
+            }
+            if (current >= 0) {
+                proven = current;
+            }
+            visit.state = SUCCEEDED;
+            visit.playable = false;
+            stop();
+            return;
+        }
+        // Asked for plainly, the video is YouTube's to start when it will.
+        if (visit.fallback) {
+            return;
+        }
+        if (!(trying(player, state) && holds(stats))) {
+            visit.heldSince = undefined;
+            return;
+        }
+        visit.heldSince ??= Date.now();
+        if (signalled && !visit.hastened && (state === 1 || state === 3)) {
+            visit.hastened = true;
+        } else if (Date.now() - visit.heldSince < visit.hold) {
+            return;
+        }
+        tell('marker_rejected', answer.status);
+        advance(player, response, answer.status);
     };
     // Each player element gets the listener once its API is ready; YouTube
     // announces a hold as soon as the player exists, so it is looked for
@@ -331,7 +501,16 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
             return;
         }
         since = Date.now();
-        video = undefined;
+        if (visit !== undefined && visit.flight === undefined) {
+            visit.heldSince = undefined;
+            // Played before, it goes on from wherever it is now.
+            if (visit.state === SUCCEEDED || visit.attempts === 0) {
+                visit.base = undefined;
+            }
+            if (visit.state === SUCCEEDED) {
+                visit.state = IDLE;
+            }
+        }
         look();
         if (timer === undefined) {
             timer = setInterval(() => sample(), 250);
@@ -340,15 +519,36 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
     // A navigation's old player is not reloaded while the next video loads.
     document.addEventListener('yt-navigate-start', () => {
         navigating = Date.now();
-        heldSince = undefined;
         try {
             leaving = document.getElementById('movie_player')?.getVideoData?.()?.video_id;
         } catch (e) {
             leaving = undefined;
         }
+        if (visit !== undefined) {
+            visit.heldSince = undefined;
+        }
+        restore();
         look();
     });
-    document.addEventListener('yt-navigate-finish', watch);
+    document.addEventListener('yt-navigate-finish', () => {
+        // Only a navigation that started here: a page finishing its first load
+        // is still on the same visit. One that ended elsewhere, or opened the
+        // same video again, ends it, unless YouTube still owes an answer.
+        if (visit !== undefined && visit.id === leaving) {
+            if (!watching()) {
+                visit = undefined;
+            } else if (new URLSearchParams(location.search).get('v') === visit.id) {
+                if (visit.flight === undefined) {
+                    visit = undefined;
+                } else {
+                    current = visit.flight.marker;
+                    mark();
+                }
+            }
+        }
+        leaving = undefined;
+        watch();
+    });
     // Playback asked for after watching ended, as after a long dialog, or
     // after a navigation that never finished.
     document.addEventListener('play', () => {

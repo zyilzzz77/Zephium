@@ -402,13 +402,17 @@ pub(crate) fn classify(line: &str) -> Kind {
     }
 }
 
-/// Keeps in Zephium's marker rules only markers uBO's admitted edit rules
-/// both key an edit on and strip from comment requests, on every host the
-/// marker rule runs on, and drops a marker rule left with none, so a marker
-/// uBO has renamed or scoped elsewhere is never sent. An exception that turns
-/// off object edits, or every scriptlet, on one of those hosts leaves it none.
-/// Returns how many markers were dropped.
-pub(crate) fn keep_edited_markers(rules: &mut Vec<ScriptletRule>) -> usize {
+/// Gives Zephium's marker rules the markers uBO's admitted edit rules use now,
+/// so they follow the quick fixes as those rotate them. A marker counts when,
+/// on every host the marker rule runs on, one rule edits the player's request
+/// for it and another strips it from comment requests. Those the rule ships
+/// with come first, in its order, then any other in the stripping rule's.
+/// Where those rules are written in a way this does not read, the
+/// markers the rule ships with are used, as far as some rule still keys on and
+/// strips them: one uBO dropped or scoped elsewhere is never sent. A rule left
+/// with none is dropped, as is one on whose host an exception turns off object
+/// edits, or every scriptlet. Returns how many shipped markers are not used.
+pub(crate) fn follow_edited_markers(rules: &mut Vec<ScriptletRule>) -> usize {
     let mut edits = Vec::new();
     let mut exceptions = Vec::new();
     for rule in rules
@@ -434,6 +438,9 @@ pub(crate) fn keep_edited_markers(rules: &mut Vec<ScriptletRule>) -> usize {
             }
         }
     }
+    // A stored policy keeps its rules sorted; the markers' order is the same
+    // read from there.
+    edits.sort();
     let mut dropped = 0;
     rules.retain_mut(|rule| {
         if rule.trust != ScriptletTrust::Zephium {
@@ -480,34 +487,38 @@ pub(crate) fn keep_edited_markers(rules: &mut Vec<ScriptletRule>) -> usize {
         let excepted = exceptions
             .iter()
             .any(|domains| reach.iter().any(|host| runs_on(domains, host)));
-        let mut supported: Option<BTreeSet<String>> = None;
-        if !excepted {
-            for host in &reach {
-                let (mut keyed, mut stripped) = (BTreeSet::new(), BTreeSet::new());
-                for (domains, query) in &edits {
-                    if runs_on(domains, host) {
-                        user_agent_markers(query, &mut keyed, &mut stripped);
-                    }
-                }
-                let here: BTreeSet<String> = keyed.intersection(&stripped).cloned().collect();
-                supported = Some(match supported {
-                    Some(before) => before.intersection(&here).cloned().collect(),
-                    None => here,
-                });
-            }
-        }
-        let supported = supported.unwrap_or_default();
-        let Some(markers) = arguments.get(1) else {
-            return true;
+        let used: Vec<EditedMarkers> = if excepted {
+            Vec::new()
+        } else {
+            reach
+                .iter()
+                .map(|host| {
+                    EditedMarkers::read(
+                        edits
+                            .iter()
+                            .filter(|(domains, _)| runs_on(domains, host))
+                            .map(|(_, query)| query.as_str()),
+                    )
+                })
+                .collect()
         };
-        let (kept, lost): (Vec<&str>, Vec<&str>) = markers
-            .split_whitespace()
-            .partition(|marker| writable(marker) && supported.contains(*marker));
-        dropped += lost.len();
+        let Some(shipped) = arguments
+            .get(1)
+            .and_then(|markers| serde_json::from_str::<Vec<String>>(markers).ok())
+        else {
+            return false;
+        };
+        let kept = player_markers(&used, &shipped);
+        dropped += shipped
+            .iter()
+            .filter(|marker| !kept.contains(marker))
+            .count();
         if kept.is_empty() {
             return false;
         }
-        let kept = kept.join(" ");
+        let Ok(kept) = serde_json::to_string(&kept) else {
+            return false;
+        };
         arguments[1] = kept;
         let Some((_, domains, _)) = split(&rule.line) else {
             return false;
@@ -520,6 +531,92 @@ pub(crate) fn keep_edited_markers(rules: &mut Vec<ScriptletRule>) -> usize {
         true
     });
     dropped
+}
+
+/// Most markers one rule carries.
+const MAX_MARKERS: usize = 8;
+
+/// The markers uBO's edit rules work with on one host.
+#[derive(Debug, Default)]
+struct EditedMarkers {
+    /// Each edits the watch page's player request by itself.
+    edited: BTreeSet<String>,
+    /// Named in any condition on the client's user agent, alone or with others.
+    keyed: BTreeSet<String>,
+    /// Taken out of comment requests again, in the order the rule names them.
+    stripped: Vec<String>,
+}
+
+impl EditedMarkers {
+    fn read<'a>(queries: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut markers = Self::default();
+        for query in queries {
+            // Only a whole quoted value that is a marker counts, never what
+            // is left of one after cutting.
+            for value in quoted_after(query, "userAgent*=\"", '"') {
+                if !writable(value) {
+                    continue;
+                }
+                if query.contains(PLAYER_REQUEST) {
+                    markers.edited.insert(value.to_owned());
+                }
+                markers.keyed.insert(value.to_owned());
+            }
+            for value in quoted_after(query, "userAgent=/", '/') {
+                markers.keyed.extend(marker_words(value));
+            }
+            if let Some((_, replacement)) = query.split_once("userAgent=repl(") {
+                markers.stripped.extend(marker_words(replacement));
+            }
+        }
+        markers
+    }
+
+    fn strips(&self, marker: &str) -> bool {
+        self.stripped.iter().any(|stripped| stripped == marker)
+    }
+}
+
+/// How uBO's rules tell the watch page's player request from others.
+const PLAYER_REQUEST: &str = "attestationRequest";
+
+/// The markers to run with, given what uBO's rules use on each host and those
+/// the rule ships with: see [`follow_edited_markers`].
+fn player_markers(hosts: &[EditedMarkers], shipped: &[String]) -> Vec<String> {
+    let Some(first) = hosts.first() else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    // The bundled lists still name markers that were held before one that
+    // played, so their order alone would spend reloads on those first.
+    let current: Vec<String> = shipped
+        .iter()
+        .chain(&first.stripped)
+        .filter(|marker| {
+            hosts
+                .iter()
+                .all(|host| host.edited.contains(*marker) && host.strips(marker))
+                && seen.insert(marker.as_str())
+        })
+        .take(MAX_MARKERS)
+        .cloned()
+        .collect();
+    if !current.is_empty() {
+        return current;
+    }
+    let mut seen = BTreeSet::new();
+    shipped
+        .iter()
+        .filter(|marker| {
+            writable(marker)
+                && hosts
+                    .iter()
+                    .all(|host| host.keyed.contains(*marker) && host.strips(marker))
+                && seen.insert(marker.as_str())
+        })
+        .take(MAX_MARKERS)
+        .cloned()
+        .collect()
 }
 
 /// The keys adblock-rust matches a rule's hostnames and entities against on
@@ -553,16 +650,13 @@ fn runs_on(domains: &str, host: &str) -> bool {
     !excluded && (named.peek().is_none() || named.any(|entry| matches(entry)))
 }
 
-/// Whether the marker scriptlet writes `marker`: the page takes a lowercase
-/// letter or digit, then those or hyphens, and ignores any other name.
+/// Whether `marker` is one the marker scriptlet writes into the user agent: a
+/// short plain name, with nothing in it that ends a value there or in a rule.
 fn writable(marker: &str) -> bool {
-    marker
-        .bytes()
-        .next()
-        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    (1..=32).contains(&marker.len())
         && marker
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 /// A non-exception rule's arguments as the page receives them, when it calls
@@ -574,28 +668,23 @@ fn rule_arguments(line: &str, scriptlet: &str) -> Option<Vec<String>> {
     (!exception && name.strip_suffix(".js").unwrap_or(name) == scriptlet).then_some(arguments)
 }
 
-/// The markers an edit query keys on in the client's user agent, and those it
-/// strips from it.
-fn user_agent_markers(query: &str, keyed: &mut BTreeSet<String>, stripped: &mut BTreeSet<String>) {
-    // Hyphens stay inside a word, so a renamed `lactmilli-v2` is not read as
-    // `lactmilli`.
-    let words = |text: &str| -> Vec<String> {
-        text.split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
-            .filter(|word| !word.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
-    for (marker, end) in [("userAgent*=\"", '"'), ("userAgent=/", '/')] {
-        for (at, _) in query.match_indices(marker) {
-            let rest = &query[at + marker.len()..];
-            if let Some(length) = rest.find(end) {
-                keyed.extend(words(&rest[..length]));
-            }
-        }
-    }
-    if let Some((_, rest)) = query.split_once("userAgent=repl(") {
-        stripped.extend(words(rest));
-    }
+/// Every value in `query` between `start` and the next `end`.
+fn quoted_after<'a>(query: &'a str, start: &'a str, end: char) -> impl Iterator<Item = &'a str> {
+    query.match_indices(start).filter_map(move |(at, _)| {
+        let rest = &query[at + start.len()..];
+        rest.find(end).map(|length| &rest[..length])
+    })
+}
+
+/// The names in a pattern. Hyphens and underscores stay inside one, so a
+/// renamed `lactmilli-v2` is not read as `lactmilli`.
+fn marker_words(pattern: &str) -> impl Iterator<Item = String> + '_ {
+    pattern
+        .split(|character: char| {
+            !character.is_ascii_alphanumeric() && !matches!(character, '-' | '_')
+        })
+        .filter(|word| writable(word))
+        .map(str::to_owned)
 }
 
 /// Whether an edit-inbound-object rule names a method chain, an argument
@@ -1077,7 +1166,7 @@ mod tests {
         ));
 
         // A quoted edit keys and strips markers as the plain one does.
-        let mut rules: Vec<ScriptletRule> = YOUTUBE_EDITS
+        let mut rules: Vec<ScriptletRule> = EDITS_NOW
             .iter()
             .map(|line| {
                 rule(
@@ -1091,7 +1180,7 @@ mod tests {
             })
             .collect();
         rules.push(marker_rule(ScriptletTrust::Zephium));
-        assert_eq!(keep_edited_markers(&mut rules), 0);
+        assert_eq!(follow_edited_markers(&mut rules), 0);
     }
 
     #[test]
@@ -1265,7 +1354,7 @@ mod tests {
         }
     }
 
-    const MARKER: &str = r"www.youtube.com##+js(zephium-player-marker, channel lactmilli yahi inline, buffer_health_seconds=0.00 s|resolution=0x0, debug_info^=SSAP\, AD, 1000, a.b=c, support.google.com/x, a.b*=t)";
+    const MARKER: &str = r#"www.youtube.com##+js(zephium-player-marker, ["channel"\,"oaeb"\,"eafg"], buffer_health_seconds=0.00 s|resolution=0x0, debug_info^=SSAP\, AD, 1000, a.b=c, support.google.com/x, a.b*=t)"#;
 
     fn marker_rule(trust: ScriptletTrust) -> ScriptletRule {
         ScriptletRule {
@@ -1277,9 +1366,11 @@ mod tests {
     #[test]
     fn only_zephium_s_own_rules_call_its_scriptlets_and_never_trusted_ones() {
         let marked = |rules: &[ScriptletRule]| {
-            build(rules)
-                .unwrap()
-                .is_some_and(|program| program.script.contains("zephiumPlayerMarker(\"channel"))
+            build(rules).unwrap().is_some_and(|program| {
+                program
+                    .script
+                    .contains(r#"zephiumPlayerMarker("[\"channel\""#)
+            })
         };
         assert!(marked(&[marker_rule(ScriptletTrust::Zephium)]));
         assert!(!marked(&[marker_rule(ScriptletTrust::Trusted)]));
@@ -1295,140 +1386,214 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_marker_no_admitted_edit_both_keys_on_and_strips_is_never_sent() {
-        let trusted = |line: &str| ScriptletRule {
+    /// uBO's quick fixes as of 2026-12-23, the watch page's and the embed's.
+    const EDITS_NOW: [&str; 7] = [
+        r##"www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, [?.attestationRequest][?.context.client.userAgent*="channel"].context.client[?.clientName=="WEB"]+={"clientScreen":"CHANNEL"})"##,
+        r##"www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, [?.attestationRequest][?.context.client.userAgent*="oaeb"]+={"params":"oAEBogYBLg"})"##,
+        r##"www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, [?.attestationRequest][?.context.client.userAgent*="eafg"]+={"params":"eAFgAQ"})"##,
+        r##"www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, [?.attestationRequest][?.context.client.userAgent=/channel|oaeb|eafg|yaf4/].playbackContext.contentPlaybackContext.referer=repl({"regex":"(?:#reloadxhr)?$"\,"replacement":"#reloadxhr"}))"##,
+        r##"www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, [?.createCommentParams].context.client.userAgent=repl({"regex":"/; (channel|oaeb|eafg|yaf4)\b/"\,"replacement":""}))"##,
+        r##"www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, [?.serializedThirdPartyEmbedConfig][?.context.client.userAgent*="yaf4"]+={"params":"YAF4"})"##,
+        r##"www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, [?.serializedThirdPartyEmbedConfig][?.context.client.userAgent*="eafg"]+={"params":"eAFgAQ"})"##,
+    ];
+    const SHIPPED: [&str; 3] = ["channel", "oaeb", "eafg"];
+
+    fn trusted(line: &str) -> ScriptletRule {
+        ScriptletRule {
             line: line.to_owned(),
             trust: ScriptletTrust::Trusted,
-        };
-        let markers = |rules: &[ScriptletRule]| -> Option<String> {
-            let marker = rules
-                .iter()
-                .find(|rule| rule.trust == ScriptletTrust::Zephium)?;
-            rule_arguments(&marker.line, PLAYER_MARKER)?
-                .into_iter()
-                .nth(1)
-        };
-        let mut rules: Vec<ScriptletRule> =
-            YOUTUBE_EDITS.iter().map(|line| trusted(line)).collect();
+        }
+    }
+
+    /// The markers the built-in rule runs with beside `edits`, and how many
+    /// it ships with are left out.
+    fn followed(edits: impl IntoIterator<Item = String>) -> (Vec<String>, usize) {
+        let mut rules: Vec<ScriptletRule> = edits.into_iter().map(|line| trusted(&line)).collect();
         rules.push(marker_rule(ScriptletTrust::Zephium));
-        assert_eq!(keep_edited_markers(&mut rules), 0);
+        let dropped = follow_edited_markers(&mut rules);
+        let markers = rules
+            .iter()
+            .find(|rule| rule.trust == ScriptletTrust::Zephium)
+            .map(|rule| {
+                let arguments = rule_arguments(&rule.line, PLAYER_MARKER).unwrap();
+                serde_json::from_str(&arguments[1]).unwrap()
+            })
+            .unwrap_or_default();
+        // Read again, as from a stored policy in its order, it is the same.
+        rules.sort();
+        let stored = rules.clone();
+        assert_eq!(follow_edited_markers(&mut rules), 0);
+        assert_eq!(rules, stored);
+        (markers, dropped)
+    }
+
+    fn lines(edits: &[&str]) -> Vec<String> {
+        edits.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn markers_follow_the_quick_fixes() {
+        // As shipped; yaf4 is for embeds only, so the watch page never has it.
+        assert_eq!(followed(lines(&EDITS_NOW)), (lines(&SHIPPED), 0));
+        // Before that, when eafg was not yet one of the watch page's.
         assert_eq!(
-            markers(&rules).as_deref(),
-            Some("channel lactmilli yahi inline")
+            followed(lines(&YOUTUBE_EDITS)),
+            (lines(&["channel", "lactmilli", "inline", "yahi"]), 2)
         );
-        assert_eq!(rules.last().unwrap().line, MARKER);
-
-        // uBO stops keying on yahi: it is dropped, and the rule still runs.
-        let mut rules: Vec<ScriptletRule> = YOUTUBE_EDITS
+        // A marker nobody here has heard of yet is taken up as it comes.
+        let rotated = EDITS_NOW
             .iter()
-            .filter(|line| !line.contains(r#"*="yahi""#))
-            .map(|line| trusted(&line.replace("|yahi", "")))
-            .collect();
-        rules.push(marker_rule(ScriptletTrust::Zephium));
-        assert_eq!(keep_edited_markers(&mut rules), 1);
-        assert_eq!(markers(&rules).as_deref(), Some("channel lactmilli inline"));
-        let program = build(&rules).unwrap().unwrap();
-        assert!(program.script.contains(
-            r#"zephiumPlayerMarker("channel lactmilli inline", "buffer_health_seconds=0.00 s|resolution=0x0", "debug_info^=SSAP, AD", "1000""#
-        ));
-
-        // Edits with no strip, or none at all, leave nothing to mark with.
-        let mut rules: Vec<ScriptletRule> = YOUTUBE_EDITS[..6]
-            .iter()
-            .map(|line| trusted(line))
-            .collect();
-        rules.push(marker_rule(ScriptletTrust::Zephium));
-        assert_eq!(keep_edited_markers(&mut rules), 4);
-        assert_eq!(markers(&rules), None);
-        let mut alone = vec![marker_rule(ScriptletTrust::Zephium)];
-        assert_eq!(keep_edited_markers(&mut alone), 4);
-        assert!(alone.is_empty());
-
-        // A renamed marker is not read as the old one it contains.
-        let mut rules: Vec<ScriptletRule> = YOUTUBE_EDITS
-            .iter()
-            .map(|line| trusted(&line.replace("lactmilli", "lactmilli-v2")))
-            .collect();
-        rules.push(marker_rule(ScriptletTrust::Zephium));
-        assert_eq!(keep_edited_markers(&mut rules), 1);
-        assert_eq!(markers(&rules).as_deref(), Some("channel yahi inline"));
-
-        // A marker the page would not write is dropped even when edits key on
-        // it, and a hyphenated one it writes is kept.
-        let mut rules: Vec<ScriptletRule> = YOUTUBE_EDITS
+            .map(|line| line.replace("oaeb", "Next_gen-2").replace("channel|", ""));
+        assert_eq!(followed(rotated), (lines(&["eafg", "Next_gen-2"]), 2));
+        // The bundled lists name oaeb, the one that plays, after two that were
+        // held: the shipped order puts it before them. Read again, as a stored
+        // policy is, the markers stay as they are.
+        let bundled: Vec<String> = YOUTUBE_EDITS
             .iter()
             .map(|line| {
-                trusted(
-                    &line
-                        .replace("lactmilli", "lact-milli")
-                        .replace("yahi", "-yahi")
-                        .replace("channel", "Channel"),
-                )
+                line.replace("lactmilli|", "")
+                    .replace("yahi|", "yahi|oaeb|")
             })
+            .map(|line| line.replace("lactmilli", "oaeb"))
             .collect();
-        rules.push(ScriptletRule {
-            line: MARKER.replace(
-                "channel lactmilli yahi inline",
-                "Channel lact-milli -yahi inline",
-            ),
-            trust: ScriptletTrust::Zephium,
-        });
-        assert_eq!(keep_edited_markers(&mut rules), 2);
-        assert_eq!(markers(&rules).as_deref(), Some("lact-milli inline"));
+        let mut rules: Vec<ScriptletRule> = bundled.iter().map(|line| trusted(line)).collect();
+        rules.push(marker_rule(ScriptletTrust::Zephium));
+        assert_eq!(follow_edited_markers(&mut rules), 1);
+        let once = rules.last().unwrap().line.clone();
+        assert!(
+            once.contains(r#"["channel"\,"oaeb"\,"inline"\,"yahi"]"#),
+            "{once}"
+        );
+        assert_eq!(follow_edited_markers(&mut rules), 0);
+        assert_eq!(rules.last().unwrap().line, once);
+        // The page is given them as a JSON list.
+        let mut rules: Vec<ScriptletRule> = EDITS_NOW.iter().map(|line| trusted(line)).collect();
+        rules.push(marker_rule(ScriptletTrust::Zephium));
+        follow_edited_markers(&mut rules);
+        let program = build(&rules).unwrap().unwrap();
+        assert!(program.script.contains(
+            r#"zephiumPlayerMarker("[\"channel\",\"oaeb\",\"eafg\"]", "buffer_health_seconds=0.00 s|resolution=0x0", "debug_info^=SSAP, AD", "1000""#
+        ));
+    }
 
-        // Edits that do not run on the marker's host leave nothing to mark with.
+    #[test]
+    fn rules_written_another_way_leave_the_shipped_markers() {
+        // Edits no longer keyed one by one, or on a request told differently.
+        for (from, to) in [
+            (r#"userAgent*="channel""#, "userAgent=/channel/"),
+            ("attestationRequest", "attestation"),
+        ] {
+            let edits = EDITS_NOW.iter().map(|line| {
+                line.replace(from, to)
+                    .replace(r#"userAgent*="oaeb""#, "userAgent=/oaeb/")
+                    .replace(r#"userAgent*="eafg""#, "userAgent=/eafg/")
+            });
+            assert_eq!(followed(edits), (lines(&SHIPPED), 0), "{to}");
+        }
+        // Only those some rule still takes out of comments again.
+        let edits = EDITS_NOW.iter().map(|line| {
+            line.replace("attestationRequest", "attestation")
+                .replace("oaeb|", "")
+        });
+        assert_eq!(followed(edits), (lines(&["channel", "eafg"]), 1));
+    }
+
+    #[test]
+    fn a_marker_that_is_no_plain_name_is_never_taken() {
+        let long = "x".repeat(33);
+        for name in [
+            "oaeb';alert(1)//",
+            "oa eb",
+            "oaeb\\n",
+            "oaeb;",
+            "oaeb`",
+            "<b>",
+            "",
+            long.as_str(),
+        ] {
+            assert!(!writable(name), "{name:?}");
+            let edits = EDITS_NOW.iter().map(|line| line.replace("oaeb", name));
+            let (markers, _) =
+                followed(edits.filter(|line| matches!(classify(line), Kind::Rule { .. })));
+            assert_eq!(markers, ["channel", "eafg"], "{name:?}");
+        }
+        assert!(!writable("oaeb\n") && !writable("oaeb\"") && !writable("öaeb"));
+        assert!(writable("oaeb") && writable(&"x".repeat(32)));
+        // However many a list names, a few are taken, each once.
+        let many: Vec<String> = (0..20).map(|n| format!("m{n}")).collect();
+        let edits = many
+            .iter()
+            .chain(&many)
+            .map(|name| EDITS_NOW[1].replace("oaeb", name))
+            .chain([EDITS_NOW[4].replace("channel|oaeb", &many.join("|"))]);
+        assert_eq!(followed(edits).0, many[..MAX_MARKERS]);
+    }
+
+    #[test]
+    fn a_marker_no_admitted_edit_both_keys_on_and_strips_is_never_sent() {
+        // uBO stops keying on one: it is dropped, and the rule still runs.
+        let without = EDITS_NOW
+            .iter()
+            .filter(|line| !line.contains(r#"*="oaeb""#))
+            .map(|line| line.replace("|oaeb", ""));
+        assert_eq!(followed(without), (lines(&["channel", "eafg"]), 1));
+        // Edits with no strip, or none at all, leave nothing to mark with:
+        // YouTube would be told a name that does nothing, in comments too.
+        assert_eq!(followed(lines(&EDITS_NOW[..4])), (Vec::new(), 3));
+        assert_eq!(followed(Vec::new()), (Vec::new(), 3));
+        let mut alone = vec![marker_rule(ScriptletTrust::Zephium)];
+        follow_edited_markers(&mut alone);
+        assert!(alone.is_empty());
+        // Edits only a plain list wrote are not run, so they count for nothing.
+        let mut plain: Vec<ScriptletRule> =
+            EDITS_NOW.iter().map(|line| rule(line, false)).collect();
+        plain.push(marker_rule(ScriptletTrust::Zephium));
+        assert_eq!(follow_edited_markers(&mut plain), 3);
+
+        // Edits that do not run on the marker's host leave nothing either.
+        let on = |hosts: &str| {
+            let hosts = hosts.to_owned();
+            followed(
+                EDITS_NOW
+                    .iter()
+                    .map(move |line| line.replacen("www.youtube.com", &hosts, 1)),
+            )
+        };
         for hosts in [
             "m.youtube.com",
             "youtube.com,~www.youtube.com",
             "www.youtube.com,~sub.www.youtube.com",
             "www.youtube.com,~youtube.*",
         ] {
-            let mut rules: Vec<ScriptletRule> = YOUTUBE_EDITS
-                .iter()
-                .map(|line| trusted(&line.replacen("www.youtube.com", hosts, 1)))
-                .collect();
-            rules.push(marker_rule(ScriptletTrust::Zephium));
-            assert_eq!(keep_edited_markers(&mut rules), 4, "{hosts}");
+            assert_eq!(on(hosts), (Vec::new(), 3), "{hosts}");
         }
         // Edits for a parent domain, or the host's entity, run on it.
         for hosts in ["youtube.com", "youtube.*"] {
-            let mut rules: Vec<ScriptletRule> = YOUTUBE_EDITS
-                .iter()
-                .map(|line| trusted(&line.replacen("www.youtube.com", hosts, 1)))
-                .collect();
-            rules.push(marker_rule(ScriptletTrust::Zephium));
-            assert_eq!(keep_edited_markers(&mut rules), 0, "{hosts}");
+            assert_eq!(on(hosts), (lines(&SHIPPED), 0), "{hosts}");
         }
         // An exception that turns the edits, or every scriptlet, off there
-        // leaves none, from whichever list.
-        for exception in [
-            "www.youtube.com#@#+js(trusted-edit-inbound-object)",
-            "sub.www.youtube.com#@#+js(trusted-edit-inbound-object)",
-            "youtube.*#@#+js(trusted-edit-inbound-object)",
-            "youtube.com#@#+js()",
-            "#@#+js(trusted-edit-inbound-object.js)",
+        // leaves none, from whichever list; one elsewhere, or that leaves the
+        // marker's host out, leaves its edits.
+        for (exception, dropped) in [
+            ("www.youtube.com#@#+js(trusted-edit-inbound-object)", 3),
+            ("sub.www.youtube.com#@#+js(trusted-edit-inbound-object)", 3),
+            ("youtube.*#@#+js(trusted-edit-inbound-object)", 3),
+            ("youtube.com#@#+js()", 3),
+            ("#@#+js(trusted-edit-inbound-object.js)", 3),
+            ("m.youtube.com#@#+js(trusted-edit-inbound-object)", 0),
+            (
+                "youtube.com,~www.youtube.com#@#+js(trusted-edit-inbound-object)",
+                0,
+            ),
         ] {
             let mut rules: Vec<ScriptletRule> =
-                YOUTUBE_EDITS.iter().map(|line| trusted(line)).collect();
+                EDITS_NOW.iter().map(|line| trusted(line)).collect();
             rules.push(rule(exception, false));
             rules.push(marker_rule(ScriptletTrust::Zephium));
-            assert_eq!(keep_edited_markers(&mut rules), 4, "{exception}");
-        }
-        // Exceptions elsewhere, or that leave the marker's host out, leave
-        // its edits.
-        for exception in [
-            "m.youtube.com#@#+js(trusted-edit-inbound-object)",
-            "youtube.com,~www.youtube.com#@#+js(trusted-edit-inbound-object)",
-        ] {
-            let mut rules: Vec<ScriptletRule> =
-                YOUTUBE_EDITS.iter().map(|line| trusted(line)).collect();
-            rules.push(rule(exception, false));
-            rules.push(marker_rule(ScriptletTrust::Zephium));
-            assert_eq!(keep_edited_markers(&mut rules), 0, "{exception}");
+            assert_eq!(follow_edited_markers(&mut rules), dropped, "{exception}");
         }
         // A host the marker rule leaves out needs no edits.
-        let mut rules: Vec<ScriptletRule> = YOUTUBE_EDITS
+        let mut rules: Vec<ScriptletRule> = EDITS_NOW
             .iter()
             .map(|line| {
                 trusted(&line.replacen(
@@ -1442,18 +1607,7 @@ mod tests {
             line: MARKER.replacen("www.youtube.com", "www.youtube.com,~sub.www.youtube.com", 1),
             trust: ScriptletTrust::Zephium,
         });
-        assert_eq!(keep_edited_markers(&mut rules), 0);
-
-        // Only uBO's own lists count: the same edits from elsewhere do not.
-        let mut untrusted: Vec<ScriptletRule> = YOUTUBE_EDITS
-            .iter()
-            .map(|line| ScriptletRule {
-                line: (*line).to_owned(),
-                trust: ScriptletTrust::Plain,
-            })
-            .collect();
-        untrusted.push(marker_rule(ScriptletTrust::Zephium));
-        assert_eq!(keep_edited_markers(&mut untrusted), 4);
+        assert_eq!(follow_edited_markers(&mut rules), 0);
     }
 
     #[test]

@@ -1563,17 +1563,19 @@ fn the_built_in_marker_runs_beside_the_quick_fixes_edits() {
         };
         let marked = program(true, &edits).unwrap();
         assert!(
-            marked.contains(r#"zephiumPlayerMarker("lactmilli channel yahi inline", "#),
+            marked.contains(r#"zephiumPlayerMarker("[\"lactmilli\"]", "#),
             "{target:?}"
         );
-        assert!(marked.contains(r#"baseUrl*=reloadxhr", "onSnackbarMessage")"#));
+        assert!(marked.contains(
+            r#"baseUrl*=reloadxhr", "onSnackbarMessage", "try again later|coba lagi nanti")"#
+        ));
         assert!(marked.contains("zephiumTrustedEditInboundObject(\"JSON.stringify\""));
         assert!(
             program(false, &edits).is_none_or(|script| !script.contains("zephiumPlayerMarker(\""))
         );
         let marked = program(true, &edits_now).unwrap();
         assert!(
-            marked.contains(r#"zephiumPlayerMarker("oaeb channel yahi inline", "#),
+            marked.contains(r#"zephiumPlayerMarker("[\"oaeb\"]", "#),
             "{target:?}"
         );
     }
