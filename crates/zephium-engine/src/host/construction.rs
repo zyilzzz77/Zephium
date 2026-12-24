@@ -815,6 +815,19 @@ impl EngineHost {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let download_surface_intent = Arc::new(AtomicBool::new(false));
         let guard_presentation_permit = presentation_permit.clone();
+        #[cfg(target_os = "windows")]
+        let page_still = crate::platform::imp::PageStill::default();
+        #[cfg(target_os = "windows")]
+        let guard_still = page_still.clone();
+        // A picture of the page in sight as a navigation leaves it, and its end
+        // when that navigation comes to nothing.
+        #[cfg(target_os = "windows")]
+        let (picture_page, forget_picture) = {
+            let (taken, dropped) = (page_still.clone(), page_still.clone());
+            (move || taken.take(), move || dropped.lift())
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (picture_page, forget_picture) = (|| {}, || {});
         let load_presentation_permit = presentation_permit.clone();
         let crash_permit = event_permit.clone();
         let crash_id = id.clone();
@@ -1309,6 +1322,10 @@ impl EngineHost {
             // path that can reveal the exact URL-acknowledged document.
             .with_navigation_presentation_guard(move || {
                 guard_presentation_permit.store(false, Ordering::Release);
+                // The page being left stays in sight as a picture of itself,
+                // which was taken before this document existed.
+                #[cfg(target_os = "windows")]
+                guard_still.show();
             })
             .with_document_title_changed_handler(move |_title| {
                 // Title callbacks carry no navigation identifier. Do not let
@@ -2142,6 +2159,7 @@ impl EngineHost {
             };
             match transition {
                 NavigationTransition::Started(epoch) => {
+                    picture_page();
                     #[cfg(target_os = "macos")]
                     if let Some(broker) = load_file_uploads.upgrade() {
                         broker.cancel();
@@ -2237,6 +2255,7 @@ impl EngineHost {
                     if let Some((_, url)) = load_navigation.committed_snapshot() {
                         load_site_scope.navigating(&url);
                     }
+                    forget_picture();
                     // The transition was current when accepted. End its
                     // loading state even when a provisional failure restored
                     // the still-visible previous committed document.
@@ -2367,6 +2386,8 @@ impl EngineHost {
                 return None;
             }
         };
+        #[cfg(target_os = "windows")]
+        page_still.bind(&view);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         popup_policy.bind(&view);
         // Lets Safari's Web Inspector reach tab pages and the content scripts

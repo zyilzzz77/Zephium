@@ -1,8 +1,9 @@
 //! A link preview's page in the chrome's cut, on windows of the test's own.
 //! Nothing here turns the message loop, so whatever holds after a call was
-//! brought about in that very turn.
+//! brought about in that very turn; only the page's slide, at the end, does.
 
 use super::*;
+use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::w;
 use windows::Win32::Foundation::E_NOTIMPL;
@@ -518,4 +519,58 @@ fn a_cover_is_lifted_off_a_page_that_already_lies_where_it_was_asked_to() {
     window.cut(COVER_KEY, &[]);
     assert_eq!(window.at((400.0, 300.0)), window.preview);
     assert_eq!(window.at((180.0, 180.0)), window.chrome);
+}
+
+#[test]
+fn a_page_slides_with_the_displays_frames_and_arrives() {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE};
+    let window = window();
+    let left = || {
+        // SAFETY: plain reads of live windows of the test's own.
+        super::super::sidebar_card::shown_rect(window.owner, window.page)
+            .expect("the page is shown")
+            .0
+    };
+    let id = *window.main.state.borrow().visible.iter().next().unwrap();
+    let start = left();
+    let opened = Rect {
+        x: AREA.x + 240.0,
+        width: AREA.width - 240.0,
+        ..AREA
+    };
+    window.main.hint_motion(StageMotion::Slide);
+    assert!(window
+        .main
+        .apply(Some(opened), Some(Pane::Leaf(id)), &[id], None));
+    {
+        let state = window.main.state.borrow();
+        assert!(state.slide.is_some() && state.frame_due);
+        assert!(state.layout_timer.is_none(), "a timer is not the display");
+    }
+    let mut seen = vec![start];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while window.main.state.borrow().slide.is_some() || window.main.state.borrow().frame_due {
+        assert!(Instant::now() < deadline, "the slide never ended");
+        let mut message = MSG::default();
+        // SAFETY: dispatches this thread's own messages.
+        unsafe {
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+                if *seen.last().unwrap() != left() {
+                    seen.push(left());
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let end = (opened.x * scale_of(window.owner)).round() as i32;
+    println!(
+        "slide steps={} from={start} to={end} {seen:?}",
+        seen.len() - 1
+    );
+    assert_eq!(left(), end);
+    assert!(seen.is_sorted(), "the page never turns back: {seen:?}");
+    // Even the slowest display shows this many frames on the way.
+    assert!(seen.len() > 8, "too few steps: {seen:?}");
+    assert!(!window.main.state.borrow().frame_due, "it rests at the end");
 }

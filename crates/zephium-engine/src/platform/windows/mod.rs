@@ -85,7 +85,11 @@ mod apps;
 mod native_paths;
 pub(crate) use apps::{external_app_name, open_external_app};
 mod page_memory;
+mod page_still;
 mod paint;
+#[cfg(test)]
+pub(crate) use page_still::standing as page_still_standing;
+pub(crate) use page_still::PageStill;
 mod refused_frames;
 pub(crate) use page_memory::{main_frame_id, sample_renderers};
 #[cfg(feature = "agentic-browser")]
@@ -114,6 +118,7 @@ pub(crate) use semantic_screenshot::capture_work_frame;
 pub(crate) use work_presentation::{
     PresentationState, WorkHumanPresentation, WorkObservationPresentation,
 };
+mod frame_clock;
 mod timeout;
 
 #[cfg(feature = "agentic-browser")]

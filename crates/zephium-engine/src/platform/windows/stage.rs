@@ -48,7 +48,7 @@ use zephium_core::ports::engine::{DropPreview, StageMotion};
 use zephium_core::split::{self, Pane};
 
 use crate::motion_curve::{SIDEBAR, SIDEBAR_CLOSE, SIDEBAR_OPEN, SIDEBAR_REDUCED};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::pane_geometry::rounded_native_size;
 
@@ -184,6 +184,8 @@ struct State {
     revision: u64,
     next_serial: u64,
     layout_timer: Option<usize>,
+    /// The display's next frame steps the pages' motion.
+    frame_due: bool,
     indicator: Option<HWND>,
     indicator_size: (i32, i32),
     indicator_mode: IndicatorMode,
@@ -211,9 +213,10 @@ struct State {
     /// Frontend-reported rectangles (logical chrome pixels) that must stay
     /// above the page while the chrome is cut to them, keyed by source.
     indicator_cuts: AirspaceCuts,
-    /// The card on its way in or out, and the timer that steps the cut.
+    /// The card on its way in or out, and whether the display's next frame
+    /// steps the cut.
     card_motion: Option<CardMotion>,
-    card_tick: Option<super::ContentPolicyTimeout>,
+    card_due: bool,
     /// A link preview: its page lies over the other stages of the window and
     /// leaves the chrome's cut to them.
     floating: bool,
@@ -696,6 +699,7 @@ impl Stage {
             revision: 0,
             next_serial: 1,
             layout_timer: None,
+            frame_due: false,
             indicator: None,
             indicator_size: (0, 0),
             indicator_mode: IndicatorMode::Insert,
@@ -714,7 +718,7 @@ impl Stage {
             card_clip: None,
             indicator_cuts: AirspaceCuts::default(),
             card_motion: None,
-            card_tick: None,
+            card_due: false,
             floating: false,
             active: None,
             pending_page_focus: None,
@@ -756,7 +760,7 @@ impl Stage {
         visible: &[ItemId],
         active: Option<ItemId>,
     ) -> bool {
-        let (hide_now, immediate_swap, cancelled_focus) = {
+        let (hide_now, immediate_swap, cancelled_focus, stale) = {
             let Ok(mut s) = self.state.try_borrow_mut() else {
                 return false;
             };
@@ -832,6 +836,19 @@ impl Stage {
             // (resize, divider drags, sidebar slides) keep the coalesced
             // timer so a burst collapses into one native pass.
             let immediate_swap = !changed.is_empty() || s.hidden != region.is_none();
+            // A picture of a page being left lies where that page was: any
+            // other layout than the one it was taken in ends it.
+            let same = !immediate_swap
+                && s.tree == tree
+                && region.is_some_and(|r| s.origin == (r.x, r.y) && s.size == (r.width, r.height));
+            let stale = if same {
+                Vec::new()
+            } else {
+                s.views
+                    .values()
+                    .map(|view| view.container)
+                    .collect::<Vec<_>>()
+            };
             s.dirty.extend(changed);
             // Geometry/DPI/parent-position changes only affect the currently
             // visible split leaves, never every tab accumulated in the host.
@@ -854,8 +871,11 @@ impl Stage {
                 None
             };
             s.revision = s.revision.wrapping_add(1);
-            (hide_now, immediate_swap, cancelled_focus)
+            (hide_now, immediate_swap, cancelled_focus, stale)
         };
+        for container in stale {
+            super::page_still::lift(container);
+        }
         // Preserve the old no-flash invariant: obsolete panes are hidden in
         // this call; positioning/showing the latest panes is coalesced.
         hide_views(&self.state, &hide_now);
@@ -865,11 +885,14 @@ impl Stage {
         if let Some(transition) = self.state.borrow().fullscreen_transition.clone() {
             transition.layout_changed();
         }
+        let sliding = self.state.borrow().slide.is_some();
         if immediate_swap {
             // A tab or space switch shows its replacement in the same UI
             // turn the obsolete pane was hidden, so the compositor never
             // presents a frame with neither page on screen.
             sync(&self.state);
+        } else if sliding {
+            schedule_frame(&self.state);
         } else {
             schedule_sync(&self.state);
         }
@@ -901,6 +924,10 @@ impl Stage {
         state.dirty.extend(previous.into_iter().chain(id));
         state.slide = None;
         state.pending_motion = None;
+        let shown = id
+            .or(previous)
+            .and_then(|owner| state.views.get(&owner))
+            .map(|view| view.container);
         let parent = state.parent;
         let controller = id
             .or(previous)
@@ -911,6 +938,9 @@ impl Stage {
             None
         };
         drop(state);
+        if let Some(container) = shown {
+            super::page_still::lift(container);
+        }
         if id.is_some() && previous.is_none() {
             self.state.borrow_mut().fullscreen_restore =
                 super::fullscreen_transition::client_rect(parent);
@@ -1041,6 +1071,7 @@ impl Stage {
                 }
             }
             super::sidebar_card::forget(container);
+            super::page_still::lift(container);
             if floating.is_some() {
                 let _ = unsafe { ShowWindow(container, SW_HIDE) };
                 settle_card(&self.state);
@@ -1202,17 +1233,25 @@ impl Stage {
         }
     }
 
+    /// The new document has painted, or had its time: what stood in its place
+    /// goes, and with it the picture of the page before.
     pub fn uncover(&self, id: ItemId, token: u64) {
         let cover =
             self.state
                 .try_borrow_mut()
                 .ok()
                 .and_then(|mut state| match state.covers.get(&id) {
-                    Some(&(_, owner)) if owner == token => state.covers.remove(&id),
+                    Some(&(_, owner)) if owner == token => {
+                        let container = state.views.get(&id).map(|view| view.container);
+                        state.covers.remove(&id).map(|cover| (cover, container))
+                    }
                     _ => None,
                 });
-        if let Some((cover, _)) = cover {
+        if let Some(((cover, _), container)) = cover {
             let _ = unsafe { DestroyWindow(cover) };
+            if let Some(container) = container {
+                super::page_still::lift(container);
+            }
         }
     }
 
@@ -1385,7 +1424,7 @@ impl Stage {
         }
         s.preview = next;
         drop(s);
-        schedule_sync(&self.state);
+        schedule_frame(&self.state);
     }
 
     pub fn set_resize_guide(&self, zone: Option<Rect>) {
@@ -1740,6 +1779,37 @@ fn schedule_sync(state: &Rc<RefCell<State>>) {
     LAYOUT_TIMERS.with(|timers| {
         timers.borrow_mut().insert(timer, Rc::downgrade(state));
     });
+}
+
+/// The next pass of something that moves: with the display's next frame, so
+/// the page keeps step with the chrome beside it.
+fn schedule_frame(state: &Rc<RefCell<State>>) {
+    match state.try_borrow_mut() {
+        Ok(mut state) if !state.frame_due => state.frame_due = true,
+        _ => return,
+    }
+    if !await_frame(Rc::downgrade(state)) {
+        if let Ok(mut state) = state.try_borrow_mut() {
+            state.frame_due = false;
+        }
+        schedule_sync(state);
+    }
+}
+
+fn await_frame(weak: Weak<RefCell<State>>) -> bool {
+    super::frame_clock::on_next_frame(move || {
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        let Ok(mut current) = state.try_borrow_mut() else {
+            // Native reentrancy holds it: the frame after this one, then.
+            await_frame(weak);
+            return;
+        };
+        current.frame_due = false;
+        drop(current);
+        sync(&state);
+    })
 }
 
 struct NativePlacement {
@@ -2290,7 +2360,7 @@ fn sync(state: &Rc<RefCell<State>>) {
     }
     restore_page_focus(state, revision);
     // The next step of the journey is the next pass: every visible pane is
-    // due to move again, on the stage's own frame-paced timer.
+    // due to move again, on the display's next frame.
     let travelling = state.try_borrow().is_ok_and(|state| {
         state.slide.is_some()
             || state
@@ -2302,7 +2372,7 @@ fn sync(state: &Rc<RefCell<State>>) {
             let visible = current.visible.clone();
             current.dirty.extend(visible);
         }
-        schedule_sync(state);
+        schedule_frame(state);
     }
 }
 
@@ -2562,43 +2632,44 @@ fn holds(outer: &PhysicalRect, inner: &PhysicalRect) -> bool {
         && inner.1 + inner.3 <= outer.1 + outer.3
 }
 
-/// Moves the card's cut on by a display frame's worth, on the stage's own
-/// frame-paced timer, until the card arrives.
+/// Moves the card's cut on with the display's next frame, until the card
+/// arrives.
 fn step_card(state: &Rc<RefCell<State>>) {
-    if state
-        .try_borrow()
-        .map_or(true, |state| state.card_tick.is_some())
-    {
+    match state.try_borrow_mut() {
+        Ok(mut current) if !current.card_due => current.card_due = true,
+        _ => return,
+    }
+    if await_card_frame(Rc::downgrade(state)) {
         return;
     }
-    let weak = Rc::downgrade(state);
-    let tick = super::schedule_browser_timeout(Duration::from_millis(1), move || {
+    // With no clock to step it, the card's cut goes straight to where the
+    // card is going rather than staying part way.
+    if let Ok(mut current) = state.try_borrow_mut() {
+        current.card_due = false;
+        if current
+            .card_motion
+            .take()
+            .is_some_and(|motion| motion.to >= 1.0)
+        {
+            current.card = None;
+        }
+    }
+    settle_card(state);
+}
+
+fn await_card_frame(weak: Weak<RefCell<State>>) -> bool {
+    super::frame_clock::on_next_frame(move || {
         let Some(state) = weak.upgrade() else {
             return;
         };
-        if let Ok(mut current) = state.try_borrow_mut() {
-            current.card_tick = None;
-        }
+        let Ok(mut current) = state.try_borrow_mut() else {
+            await_card_frame(weak);
+            return;
+        };
+        current.card_due = false;
+        drop(current);
         settle_card(&state);
-    });
-    if tick.is_none() {
-        // With no timer to step it, the card's cut goes straight to where the
-        // card is going rather than staying part way.
-        if let Ok(mut current) = state.try_borrow_mut() {
-            if current
-                .card_motion
-                .take()
-                .is_some_and(|motion| motion.to >= 1.0)
-            {
-                current.card = None;
-            }
-        }
-        settle_card(state);
-        return;
-    }
-    if let Ok(mut current) = state.try_borrow_mut() {
-        current.card_tick = tick;
-    }
+    })
 }
 
 /// Narrows a page's rounded region to the part of it inside the stage, which
@@ -2715,6 +2786,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         return;
     };
     if placement.delta.container_rect {
+        super::page_still::lift(placement.container);
         if unsafe {
             SetWindowPos(
                 placement.container,

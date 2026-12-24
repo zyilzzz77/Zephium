@@ -428,3 +428,137 @@ fn native_windows_peek_layer_probe() {
     drop(window);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A green page, and a red one that commits at once and paints later.
+fn serve_slow_pages() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut request = [0; 2048];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let slow = request[..read].starts_with(b"GET /slow");
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!doctype html>",
+                );
+                let _ = stream.flush();
+                if slow {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                }
+                let color = if slow {
+                    "rgb(200,20,30)"
+                } else {
+                    "rgb(10,200,30)"
+                };
+                let _ = write!(
+                    stream,
+                    "<body style='margin:0;background:{color}'><h1>Page</h1><script>window.ready=1</script>"
+                );
+            });
+        }
+    });
+    origin
+}
+
+/// The colour in the middle of all that shows in a window.
+fn middle(window: HWND) -> (u8, u8, u8) {
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetPixel,
+        ReleaseDC, SelectObject,
+    };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    let mut client = RECT::default();
+    // SAFETY: a live window of the test's own, and drawing objects made and
+    // let go here.
+    unsafe {
+        GetClientRect(window, &mut client).unwrap();
+        let screen = GetDC(None);
+        let canvas = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, client.right, client.bottom);
+        let before = SelectObject(canvas, bitmap.into());
+        assert!(PrintWindow(window, canvas, PRINT_WINDOW_FLAGS(2)).as_bool());
+        let color = GetPixel(canvas, client.right / 2, client.bottom / 2).0;
+        SelectObject(canvas, before);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(canvas);
+        ReleaseDC(None, screen);
+        (color as u8, (color >> 8) as u8, (color >> 16) as u8)
+    }
+}
+
+/// From the commit until the next page can be shown the old one stays in
+/// sight, as a picture taken before the new document was there.
+#[test]
+#[ignore = "requires an interactive Windows desktop and installed WebView2"]
+fn native_windows_page_still_probe() {
+    use crate::platform::imp::{page_still_standing, PageStill};
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let origin = serve_slow_pages();
+    let (root, window) = start("page-still-probe");
+    let mut context = wry::WebContext::new(Some(root.clone()));
+    let still = PageStill::default();
+    let (guard, load) = (still.clone(), still.clone());
+    let took = Rc::new(std::cell::Cell::new(Duration::ZERO));
+    let committed = Rc::new(std::cell::Cell::new(None));
+    let (taking, commits) = (took.clone(), committed.clone());
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_navigation_presentation_guard(move || guard.show())
+        .with_navigation_event_handler(move |event| match event.phase {
+            wry::NavigationEventPhase::Started => {
+                let began = Instant::now();
+                load.take();
+                taking.set(began.elapsed());
+            }
+            wry::NavigationEventPhase::Committed => commits.set(Some(Instant::now())),
+            _ => {}
+        })
+        .with_url(format!("{origin}/first"))
+        // As the host makes one: out of sight until its page may be shown.
+        .with_visible(false)
+        .with_additional_browser_args(crate::network::browser_arguments())
+        .build(&window)
+        .unwrap();
+    still.bind(&view);
+    let mut container = HWND::default();
+    // SAFETY: a live controller on its own thread.
+    unsafe { view.controller().ParentWindow(&mut container) }.unwrap();
+    let green = (10, 200, 30);
+    // Nothing was in sight to be left, so nothing stands in for it.
+    until(|| committed.get().is_some(), 10);
+    assert!(page_still_standing(container).is_none());
+    view.set_visible(true).unwrap();
+    until(|| middle(window.0) == green, 10);
+
+    committed.set(None);
+    view.load_url(&format!("{origin}/slow")).unwrap();
+    until(|| committed.get().is_some(), 10);
+    let since = committed.get().unwrap();
+    // SAFETY: plain reads of live windows.
+    let shown = |on: HWND| unsafe { IsWindowVisible(on) }.as_bool();
+    assert!(!shown(container), "the new document is not shown");
+    let picture = page_still_standing(container).expect("the old page stands");
+    assert!(shown(picture));
+    assert_eq!(middle(window.0), green);
+    // Shown beneath its picture, the empty new page is still not seen.
+    view.set_visible(true).unwrap();
+    assert_eq!(middle(window.0), green);
+    until(|| page_still_standing(container).is_none(), 5);
+    let stood = since.elapsed();
+    println!("PAGE_STILL taken in {:?}, stood {stood:?}", took.get());
+    assert!(stood > Duration::from_millis(450) && stood < Duration::from_millis(1100));
+
+    // One that comes to nothing leaves no picture behind.
+    until(|| ask(&view, "window.ready===1") == "true", 10);
+    still.take();
+    still.lift();
+    still.show();
+    assert!(page_still_standing(container).is_none());
+    drop(view);
+    drop(context);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&root);
+}

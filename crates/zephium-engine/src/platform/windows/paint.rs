@@ -17,9 +17,9 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 // Long enough for most sites' first paint after commit: lifting sooner shows
 // the engine's empty white page, which reads as a flash.
 const MAX_COVER_TIME: Duration = Duration::from_millis(1200);
-// WebView2 has no paint event, so the handoff asks again each display frame
-// or two.
-const POLL_INTERVAL: Duration = Duration::from_millis(32);
+// WebView2 has no paint event, so the handoff asks again at every tick there
+// is: the page being left stands in the way of the painted one until then.
+const POLL_INTERVAL: Duration = Duration::from_millis(16);
 // One more poll after the answer lets the painted frame reach the screen.
 const SETTLE_POLLS: u8 = 1;
 
