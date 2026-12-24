@@ -771,6 +771,28 @@ pub(crate) async fn peek_backdrop(caller: WebviewWindow, open: bool) -> Option<S
     }
 }
 
+/// Where the pointer stands in the window, in physical pixels: a link preview
+/// grows out of the link that was just pressed. None when it is elsewhere.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn peek_origin(caller: WebviewWindow) -> Option<(f64, f64)> {
+    if !admitted(&caller, "peek_origin") {
+        return None;
+    }
+    let (pointer, corner) = (
+        caller.cursor_position().ok()?,
+        caller.inner_position().ok()?,
+    );
+    let size = caller.inner_size().ok()?;
+    let at = (
+        pointer.x - f64::from(corner.x),
+        pointer.y - f64::from(corner.y),
+    );
+    let inside = (0.0..f64::from(size.width)).contains(&at.0)
+        && (0.0..f64::from(size.height)).contains(&at.1);
+    inside.then_some(at)
+}
+
 /// Forgets a waiting picture.
 #[tauri::command]
 #[specta::specta]

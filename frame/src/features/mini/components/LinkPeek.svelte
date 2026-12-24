@@ -17,19 +17,27 @@
   import * as m from "$shared/i18n/messages";
   import { commands, type PeekIntent, type PeekView, type TabView } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
-  import { reducedMotion } from "$shared/lib/motion";
+  import { duration, reducedMotion } from "$shared/lib/motion";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import { acceptMiniTab, hostOf } from "../lib/mini-model";
   import {
+    drawnIn,
     EDGES,
+    flight,
     layoutOf,
     loosened,
     moved,
     placed,
+    posed,
+    rest,
     secure,
+    seed,
+    sprung,
     tabOf,
+    within,
     type Hold,
+    type Pose,
     type Rect,
   } from "../lib/peek-model";
 
@@ -83,7 +91,8 @@
 
   let ground_ = $state<HTMLElement>();
   let card_ = $state<HTMLElement>();
-  const UNSEEN = { dim: "0", card: "0", scale: "1" };
+  let bar_ = $state<HTMLElement>();
+  const UNSEEN = { dim: "0", card: "0", scale: "1", back: "1" };
   /** How it looks where no phase says so itself: before it comes, as it starts
    *  to leave, and once it has. */
   let look = $state.raw(UNSEEN);
@@ -93,7 +102,56 @@
     const dim = ground_?.querySelector(".dim");
     if (!dim || !card_) return UNSEEN;
     const { opacity, scale } = getComputedStyle(card_);
-    return { dim: getComputedStyle(dim).opacity, card: opacity, scale };
+    const picture = ground_?.querySelector("img");
+    return {
+      dim: getComputedStyle(dim).opacity,
+      card: opacity,
+      scale,
+      back: picture ? getComputedStyle(picture).scale : look.back,
+    };
+  }
+
+  /** The link the preview was opened from, where the pointer pressed it: the
+   *  card comes out of it and goes back in. Without one it grows in place. */
+  let link: { x: number; y: number } | null = null;
+  /** The card comes from the link, or has. */
+  let flown = $state(false);
+  /** The page beneath has stepped back for it, for as long as it is pictured. */
+  let back = $state(false);
+  let flights: Animation[] = [];
+
+  function endFlight() {
+    for (const flying of flights) flying.cancel();
+    flights = [];
+  }
+
+  /** The card and its bar on their way, as one. The bar's marks are nothing but
+   *  specks at first: it shows once there is something to read. */
+  function fly(way: [Pose, Pose], leaving: boolean) {
+    // Turned back on its way in, neither is more solid than it had become.
+    const most = [card_, bar_].map((part) =>
+      leaving && part ? Number(getComputedStyle(part).opacity) : 1,
+    );
+    endFlight();
+    if (!card || !layout) return;
+    const parts: [HTMLElement | undefined, (gone: number) => number][] = leaving
+      ? [
+          [card_, (gone) => 1 - (gone - 0.45) / 0.5],
+          [bar_, (gone) => 1 - gone / 0.6],
+        ]
+      : [
+          [card_, (gone) => gone / 0.2],
+          [bar_, (gone) => (gone - 0.35) / 0.45],
+        ];
+    for (const [index, [part, solid]] of parts.entries()) {
+      const seen = (gone: number) => Math.min(1, solid(gone)) * (most[index] ?? 1);
+      const frames = flight(card, layout.area, way, leaving ? drawnIn : sprung, seen);
+      const flying = part?.animate(frames, {
+        duration: duration(leaving ? "slow" : "page"),
+        fill: leaving ? "forwards" : "none",
+      });
+      if (flying) flights.push(flying);
+    }
   }
 
   /** How far a pressed bar may stray before it is dragged, not clicked. */
@@ -243,19 +301,31 @@
 
   async function enter() {
     const mine = ++step;
+    const start = link && card && layout && within(layout.area, link) ? seed(link) : null;
     phase = "entering";
+    flown = start !== null;
+    back ||= flown;
+    await tick();
+    if (mine !== step) return;
+    if (start && card) fly([start, rest(card)], false);
     await rested();
     if (mine === step) open();
   }
 
   function open() {
     step += 1;
+    endFlight();
     phase = "open";
   }
 
   async function leave() {
     const mine = ++step;
     look = seen();
+    // Turned back on its way in, it goes from where it has got to.
+    const start =
+      flown && card && card_ ? posed(card, new DOMMatrix(getComputedStyle(card_).transform)) : null;
+    // The way in ends as the way out begins, in one turn, so neither rests.
+    if (start && link) fly([start, seed(link)], true);
     phase = "leaving";
     await rested();
     if (mine === step) void lower();
@@ -281,6 +351,9 @@
     tab = null;
     held = null;
     backdrop = null;
+    link = null;
+    flown = back = false;
+    endFlight();
     void commands.peekBackdrop(false).catch(() => {});
   }
 
@@ -289,7 +362,13 @@
     // The ground is up, or not known to be down yet: it stays, with its
     // picture, for the new card. Emptied now, it would show as a bare box.
     const stays = view !== null && phase !== "waiting" && front === over;
-    look = stays ? { ...UNSEEN, dim: seen().dim } : UNSEEN;
+    if (stays) {
+      const { dim, back } = seen();
+      look = { ...UNSEEN, dim, back };
+    } else look = UNSEEN;
+    endFlight();
+    flown = false;
+    link = null;
     letGo();
     held = null;
     copied = false;
@@ -311,6 +390,15 @@
   /** One picture of the page beneath for as long as one preview is open. */
   function picture() {
     const mine = ++opening;
+    // Asked at once: the pointer is still where it pressed.
+    void commands
+      .peekOrigin()
+      .then((at) => {
+        const [x, y] = at ?? [null, null];
+        if (mine !== opening || x === null || y === null) return;
+        link = { x: x / window.devicePixelRatio, y: y / window.devicePixelRatio };
+      })
+      .catch(() => {});
     clearTimeout(late);
     late = setTimeout(ready, BACKDROP_MS);
     void commands
@@ -448,10 +536,13 @@
     class="peek"
     data-phase={phase}
     data-hidden={!layout || undefined}
+    data-flown={flown || undefined}
+    data-back={back || undefined}
     inert={!live}
     style:--seen-dim={look.dim}
     style:--seen-card={look.card}
     style:--seen-scale={look.scale}
+    style:--seen-back={look.back}
   >
     {#if layout}
       <!-- Escape and the bar's own button close it for the keyboard. -->
@@ -475,11 +566,12 @@
     {/if}
     <header
       class="bar"
+      bind:this={bar_}
       role={live ? "dialog" : undefined}
       tabindex="-1"
       aria-label={live ? m.peek_title() : undefined}
       style={card
-        ? `left: ${card.x}px; top: ${card.y}px; width: ${card.width}px; transform-origin: 50% ${card.height / 2}px`
+        ? `left: ${card.x}px; top: ${card.y}px; width: ${card.width}px; transform-origin: ${flown ? "0 0" : `50% ${card.height / 2}px`}`
         : undefined}
       onpointerdown={(event) => take(event, "bar")}
       onpointermove={drag}
@@ -671,13 +763,35 @@
     scale: var(--seen-scale);
   }
 
+  /* From a link, the page beneath steps back to let the card forward. */
+  .peek[data-back] .ground img {
+    border-radius: var(--content-radius-windows);
+    scale: 0.97;
+  }
+
+  .peek[data-back]:not([data-phase="entering"], [data-phase="open"]) .ground img {
+    scale: var(--seen-back);
+  }
+
+  .peek[data-back][data-phase="entering"] .ground img {
+    animation: peek-back var(--motion-page) var(--ease-emphasized);
+  }
+
+  .peek[data-back][data-phase="leaving"] .ground img {
+    animation: peek-forth var(--motion-slow) var(--ease-out) forwards;
+  }
+
+  .peek[data-flown] .card {
+    transform-origin: 0 0;
+  }
+
   /* The bar grows about the card's middle, so the two grow as one. A wrapper
      around them would, once scaled, become what they are fixed to. */
   .peek[data-phase="entering"] .dim {
     animation: peek-dim-in var(--motion-base) var(--ease-out);
   }
 
-  .peek[data-phase="entering"] :is(.card, .bar) {
+  .peek[data-phase="entering"]:not([data-flown]) :is(.card, .bar) {
     animation: peek-in var(--motion-base) var(--ease-emphasized);
   }
 
@@ -685,8 +799,28 @@
     animation: peek-dim-out var(--motion-fast) var(--ease-exit) forwards;
   }
 
-  .peek[data-phase="leaving"] :is(.card, .bar) {
+  .peek[data-phase="leaving"]:not([data-flown]) :is(.card, .bar) {
     animation: peek-out var(--motion-fast) var(--ease-exit) forwards;
+  }
+
+  .peek[data-flown][data-phase="entering"] .dim {
+    animation-duration: var(--motion-page);
+  }
+
+  .peek[data-flown][data-phase="leaving"] .dim {
+    animation-duration: var(--motion-slow);
+  }
+
+  @keyframes peek-back {
+    from {
+      scale: var(--seen-back);
+    }
+  }
+
+  @keyframes peek-forth {
+    to {
+      scale: 1;
+    }
   }
 
   @keyframes peek-dim-in {

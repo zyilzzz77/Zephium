@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({
   act: vi.fn(),
   backdrop: vi.fn(),
   cuts: vi.fn(),
+  origin: vi.fn(),
   place: vi.fn(),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
@@ -19,6 +20,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     peekAction: native.act,
     peekBackdrop: native.backdrop,
+    peekOrigin: native.origin,
     airspaceCuts: native.cuts,
     peekPlace: native.place,
     tabsBootstrap: async () => {},
@@ -77,6 +79,7 @@ beforeEach(async () => {
   sent = [];
   native.act.mockResolvedValue({ accepted: true, operation_id: null });
   native.backdrop.mockResolvedValue(null);
+  native.origin.mockResolvedValue(null);
   native.place.mockResolvedValue(true);
   native.cuts.mockImplementation((key: string, rects: unknown[]) => {
     if (rects.length) expect(rects).toEqual(AREA);
@@ -495,4 +498,106 @@ test("covered by something of the browser's own, it holds no part of the window"
   expect(sent).toEqual(["peek down open"]);
   send("zephium:peek", view(3));
   expect(sent.slice(1)).toEqual(["peek up open"]);
+});
+
+/** The pointer over a link near the area's lower left, as native tells it. */
+const LINK = { x: 180, y: 560 };
+const pressedLink = () => {
+  native.origin.mockResolvedValue([
+    LINK.x * window.devicePixelRatio,
+    LINK.y * window.devicePixelRatio,
+  ]);
+  native.backdrop.mockImplementation((open: boolean) =>
+    Promise.resolve(open ? PICTURE("red") : null),
+  );
+};
+const middleOf = (on: Element) => {
+  const { x, y, width, height } = on.getBoundingClientRect();
+  return { x: x + width / 2, y: y + height / 2, width };
+};
+/** The card's own flight, put at a share of its way. */
+const at = (share: number) => {
+  for (const part of [card(), bar()])
+    for (const motion of part.getAnimations()) {
+      motion.pause();
+      motion.currentTime = Number(motion.effect?.getComputedTiming().duration) * share;
+    }
+};
+
+test("the card comes out of the link pressed, and the page beneath steps back", async () => {
+  pressedLink();
+  await render(LinkPeekStage, { onfail: vi.fn() });
+  send("zephium:peek", view(1));
+  await reached("entering");
+  await vi.waitFor(() => expect(card().getAnimations()).toHaveLength(1));
+  at(0);
+  const start = middleOf(card());
+  expect([start.x, start.y]).toEqual([expect.closeTo(LINK.x, 0), expect.closeTo(LINK.y, 0)]);
+  expect(start.width).toBeLessThan(80);
+  at(0.25);
+  const half = middleOf(card());
+  expect(half.width).toBeGreaterThan(start.width);
+  expect(half.width).toBeLessThan(656);
+  // The bar is the card's own top, wherever the two have got to.
+  const [head, body] = [bar(), card()].map((on) => on.getBoundingClientRect());
+  expect([head!.x, head!.y, head!.width]).toEqual([
+    expect.closeTo(body!.x, 0),
+    expect.closeTo(body!.y, 0),
+    expect.closeTo(body!.width, 0),
+  ]);
+  for (const part of [card(), bar()]) for (const motion of part.getAnimations()) motion.finish();
+  await opened();
+  expect(card().getBoundingClientRect().width).toBe(656);
+  expect(sent).toEqual(["peek-cover up raised", "peek up raised", "peek-cover down open"]);
+  const picture = document.querySelector(".ground img")!;
+  expect(getComputedStyle(picture).scale).toBe("0.97");
+
+  // Closed, it goes back in, and the page comes forward to where it lies.
+  send("zephium:peek", null);
+  expect(phase()).toBe("leaving");
+  at(1);
+  const end = middleOf(card());
+  expect([end.x, end.y]).toEqual([expect.closeTo(LINK.x, 0), expect.closeTo(LINK.y, 0)]);
+  expect(look(card())).toBe(0);
+  for (const part of [card(), bar()]) for (const motion of part.getAnimations()) motion.finish();
+  await reached("gone");
+  expect([look(card()), look(bar())]).toEqual([0, 0]);
+  await reached(undefined);
+});
+
+test("closed on its way in, the card turns back from where it is", async () => {
+  pressedLink();
+  await render(LinkPeekStage, { onfail: vi.fn() });
+  send("zephium:peek", view(1));
+  await reached("entering");
+  await vi.waitFor(() => expect(card().getAnimations()).toHaveLength(1));
+  at(0.2);
+  const reachedAt = middleOf(card());
+  const solid = look(bar());
+  send("zephium:peek", null);
+  at(0);
+  const turned = middleOf(card());
+  expect(turned.x).toBeCloseTo(reachedAt.x, 0);
+  expect(turned.width).toBeCloseTo(reachedAt.width, 0);
+  expect(look(bar())).toBeCloseTo(solid, 1);
+});
+
+test("a press while it flies puts the card in the hand, whole", async () => {
+  pressedLink();
+  await render(LinkPeekStage, { onfail: vi.fn() });
+  send("zephium:peek", view(1));
+  await reached("entering");
+  press(bar(), "pointerdown", [400, 80]);
+  expect(phase()).toBe("open");
+  expect(moving()).toEqual([]);
+  expect(card().getBoundingClientRect().width).toBe(656);
+});
+
+test("a pointer outside the pages says nothing of a link: it grows in place", async () => {
+  native.origin.mockResolvedValue([20 * window.devicePixelRatio, 300 * window.devicePixelRatio]);
+  await render(LinkPeekStage, { onfail: vi.fn() });
+  send("zephium:peek", view(1));
+  await reached("entering");
+  expect(moving().sort()).toEqual(["peek-dim-in", "peek-in", "peek-in"]);
+  await opened();
 });

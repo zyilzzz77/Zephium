@@ -2290,6 +2290,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             mini::peek_action,
             mini::peek_place,
             screenshot::peek_backdrop,
+            screenshot::peek_origin,
             file_handoff::file_drag,
             file_handoff::file_copy,
             screenshot::screenshot_take,

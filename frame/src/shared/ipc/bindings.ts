@@ -801,6 +801,11 @@ export const commands = {
 	 */
 	peekBackdrop: (open: boolean) => __TAURI_INVOKE<string | null>("peek_backdrop", { open }),
 	/**
+	 *  Where the pointer stands in the window, in physical pixels: a link preview
+	 *  grows out of the link that was just pressed. None when it is elsewhere.
+	 */
+	peekOrigin: () => __TAURI_INVOKE<[number | null, number | null] | null>("peek_origin"),
+	/**
 	 *  Starts a system drag of a finished file from under the pointer, and
 	 *  answers when it ends.
 	 */

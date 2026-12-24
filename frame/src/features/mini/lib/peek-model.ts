@@ -100,3 +100,75 @@ export function tabOf(current: TabView | null, next: PeekView): TabView | null {
 }
 
 export const secure = (url: string | null) => url?.startsWith("https://") ?? false;
+
+/** Where a flying card is: its middle, and its size against the one it rests at. */
+export type Pose = { x: number; y: number; scale: number };
+/** A frame of its flight, for a box drawn from its own corner. */
+export type FlightFrame = { transform: string; opacity: number };
+
+/** A card no bigger than the link it comes from. */
+const SEED = 0.08;
+const FRAMES = 48;
+/** How far its way bends, and no further than this. */
+const BEND = 0.4;
+const MOST_BEND = 30;
+
+export const seed = (from: Point): Pose => ({ ...from, scale: SEED });
+export const rest = (card: Rect): Pose => ({
+  x: card.x + card.width / 2,
+  y: card.y + card.height / 2,
+  scale: 1,
+});
+/** Where a box drawn at `card` is seen while `matrix` moves it. */
+export const posed = (card: Rect, matrix: { a: number; e: number; f: number }): Pose => ({
+  x: card.x + matrix.e + (matrix.a * card.width) / 2,
+  y: card.y + matrix.f + (matrix.a * card.height) / 2,
+  scale: matrix.a,
+});
+
+export const within = (area: Rect, { x, y }: Point) =>
+  x >= area.x && x <= area.x + area.width && y >= area.y && y <= area.y + area.height;
+
+/** A spring let go at rest: quick off the mark, past its place by a hundredth
+ *  part, and still at 1. */
+export function sprung(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const [damping, speed] = [0.8, 9];
+  const turn = speed * Math.sqrt(1 - damping * damping);
+  const swing = Math.cos(turn * t) + ((damping * speed) / turn) * Math.sin(turn * t);
+  return 1 - Math.exp(-damping * speed * t) * swing;
+}
+
+/** The way out: gone from its place at once, and slowing as it closes. */
+export const drawnIn = (t: number) => 1 - (1 - Math.max(0, Math.min(1, t))) ** 4;
+
+/**
+ * The card's way between two poses, a little bent towards where `area` has
+ * more room, as something thrown goes. `seen` says how solid it is on the way.
+ */
+export function flight(
+  card: Rect,
+  area: Rect,
+  [from, to]: [Pose, Pose],
+  pace: (t: number) => number,
+  seen: (gone: number) => number,
+): FlightFrame[] {
+  const above = Math.min(from.y, to.y) - area.y;
+  const below = area.y + area.height - Math.max(from.y, to.y);
+  const room = Math.max(0, above, below);
+  const far = Math.hypot(to.x - from.x, to.y - from.y);
+  const bend = Math.min(far * BEND, MOST_BEND, room * 0.6) * (below > above ? 1 : -1);
+  return Array.from({ length: FRAMES + 1 }, (_, index) => {
+    const gone = pace(index / FRAMES);
+    const scale = from.scale + (to.scale - from.scale) * gone;
+    const x = from.x + (to.x - from.x) * gone;
+    const y = from.y + (to.y - from.y) * gone + bend * (1 - (2 * gone - 1) ** 2);
+    const left = x - (scale * card.width) / 2 - card.x;
+    const top = y - (scale * card.height) / 2 - card.y;
+    return {
+      transform: `translate(${left.toFixed(2)}px, ${top.toFixed(2)}px) scale(${scale.toFixed(4)})`,
+      opacity: Math.max(0, Math.min(1, seen(gone))),
+    };
+  });
+}

@@ -15,6 +15,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     peekAction: native.act,
     peekBackdrop: native.backdrop,
+    peekOrigin: async () => null,
     airspaceCuts: native.cuts,
     peekPlace: native.place,
   });
