@@ -11,6 +11,7 @@
   import type { AccountFaultV1, AccountRequestV1 } from "$shared/ipc/bindings";
   import * as m from "$shared/i18n/messages";
   import Button from "$shared/ui/Button";
+  import Fold from "$shared/ui/Fold";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import { explainAccountFault } from "../../lib/account";
   import {
@@ -290,34 +291,41 @@
                 >
               </button>
               {#if openGroup === id}
-                <ul class="calls" id="calls-{at}-{index}">
-                  {#each group.calls as request (request.id)}
-                    <li>
-                      <button
-                        type="button"
-                        class="request"
-                        aria-expanded={open === request.id}
-                        aria-label={m.account_request_details()}
-                        onclick={() => void toggle(request.id)}
-                      >
-                        <span class="model"
-                          >{request.model_id ?? "—"}{#if funding(request)}<span class="funding"
-                              >{funding(request)}</span
-                            >{/if}</span
+                <Fold
+                  ><ul class="calls" id="calls-{at}-{index}">
+                    {#each group.calls as request (request.id)}
+                      <li>
+                        <button
+                          type="button"
+                          class="request"
+                          aria-expanded={open === request.id}
+                          aria-label={m.account_request_details()}
+                          onclick={() => void toggle(request.id)}
                         >
-                        <span class="when">{time(request.started_at, clock)}</span>
-                        <span class="cost" data-standing={requestStanding(request.state)}
-                          >{cost(request)}</span
-                        >
-                      </button>
-                      {#if open === request.id}<p class="receipt" role="status">
-                          {#if receipt === null}{m.account_usage_loading()}
-                          {:else if typeof receipt === "string"}{explainAccountFault(receipt, null)}
-                          {:else}{details(receipt)}{/if}
-                        </p>{/if}
-                    </li>
-                  {/each}
-                </ul>
+                          <span class="model"
+                            >{request.model_id ?? "—"}{#if funding(request)}<span class="funding"
+                                >{funding(request)}</span
+                              >{/if}</span
+                          >
+                          <span class="when">{time(request.started_at, clock)}</span>
+                          <span class="cost" data-standing={requestStanding(request.state)}
+                            >{cost(request)}</span
+                          >
+                        </button>
+                        {#if open === request.id}<Fold
+                            ><p class="receipt" role="status">
+                              {#if receipt === null}{m.account_usage_loading()}
+                              {:else if typeof receipt === "string"}{explainAccountFault(
+                                  receipt,
+                                  null,
+                                )}
+                              {:else}{details(receipt)}{/if}
+                            </p></Fold
+                          >{/if}
+                      </li>
+                    {/each}
+                  </ul></Fold
+                >
               {/if}
             </li>
           {/each}

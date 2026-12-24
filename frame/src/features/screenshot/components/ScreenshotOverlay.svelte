@@ -4,6 +4,7 @@
   import { surface as browserPage } from "$domain/surface";
   import { tabs } from "$domain/tabs";
   import { airspaceCut } from "$session/airspace.svelte";
+  import * as notices from "$session/notice.svelte";
   import * as m from "$shared/i18n/messages";
   import Button from "$shared/ui/Button";
   import IconButton from "$shared/ui/IconButton";
@@ -49,6 +50,33 @@
     if (place !== opened) untrack(screenshot.cancel);
   });
   $effect(() => stage?.focus({ preventScroll: true }));
+
+  /** The longest the picture may keep the choice waiting. */
+  const PICTURE_MS = 450;
+  let picture = $state<HTMLImageElement>();
+  /** The picture can be drawn. Before that the stage is a bare ground, and
+   *  would flash over the page it is a picture of. */
+  let grounded = $state(false);
+  $effect(() => {
+    if (!picture) return;
+    const image = picture;
+    let live = true;
+    const ground = () => {
+      if (live) grounded = true;
+    };
+    const late = setTimeout(ground, PICTURE_MS);
+    void image.decode().then(ground, () => {
+      if (image.naturalWidth > 0) return ground();
+      if (!live) return;
+      // There is nothing to choose from: the page is given back.
+      screenshot.cancel();
+      notices.show(m.screenshot_failed());
+    });
+    return () => {
+      live = false;
+      clearTimeout(late);
+    };
+  });
 
   type Drag =
     | { kind: "draw"; x: number; y: number }
@@ -165,17 +193,18 @@
   aria-label={m.screenshot_title()}
   tabindex="0"
   data-airspace-key="screenshot"
+  data-waiting={!grounded || undefined}
   style:left={`${frame.x}px`}
   style:top={`${frame.y}px`}
   style:width={`${frame.width}px`}
   style:height={`${frame.height}px`}
-  use:airspaceCut={{ key: "screenshot", active: true, radius: 8 }}
+  use:airspaceCut={{ key: "screenshot", active: grounded, radius: 8 }}
   onpointerdown={down}
   onpointermove={moved}
   onpointerup={release}
   onpointercancel={release}
 >
-  <img src={shot.image} alt="" draggable="false" />
+  <img bind:this={picture} src={shot.image} alt="" draggable="false" />
   {#if box}
     <div
       class="box"
@@ -284,6 +313,13 @@
     outline: none;
     touch-action: none;
     user-select: none;
+  }
+
+  /* Another cut may be open over the page, such as the last screenshot's
+     notice, and the bare ground would show through it. The stage keeps the
+     focus, which visibility would take away. */
+  .stage[data-waiting] {
+    opacity: 0;
   }
 
   img {

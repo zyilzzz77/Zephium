@@ -25,6 +25,8 @@ const REPLACEMENT = 12;
 export type ListMotionOptions = {
   /** How a new item arrives. Rows rise; tiles grow out of their own centre. */
   enter?: () => "rise" | "grow";
+  /** Take keyed items at any depth, so the lists of a grouped one move as one. */
+  deep?: boolean;
 };
 
 type Before = { element: HTMLElement; rect: DOMRect };
@@ -38,8 +40,8 @@ let departures = new Map<string, Departure>();
 let arrivals = new Map<string, Arrival>();
 let scheduled = false;
 
-function children(container: HTMLElement): HTMLElement[] {
-  return [...container.querySelectorAll<HTMLElement>(`:scope > [${KEY}]`)];
+function children(container: HTMLElement, deep = false): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>(`${deep ? "" : ":scope > "}[${KEY}]`)];
 }
 
 function visibleRect(element: Element): DOMRect | null {
@@ -208,9 +210,11 @@ function settle() {
 export class ListMotion {
   #before: Map<string, Before> | null = null;
   #enter: () => "rise" | "grow";
+  #deep: boolean | undefined;
 
   constructor(options: ListMotionOptions = {}) {
     this.#enter = options.enter ?? (() => "rise");
+    this.#deep = options.deep;
   }
 
   /** Before the DOM changes: where everything is now. */
@@ -224,7 +228,7 @@ export class ListMotion {
       return;
     }
     const before = new Map<string, Before>();
-    for (const element of children(container)) {
+    for (const element of children(container, this.#deep)) {
       const rect = visibleRect(element);
       const key = element.getAttribute(KEY);
       if (rect && key) before.set(key, { element, rect });
@@ -238,7 +242,7 @@ export class ListMotion {
     this.#before = null;
     if (!container || !before) return;
 
-    const now = children(container);
+    const now = children(container, this.#deep);
     // Stop anything mid-flight first, so every measurement is of the resting
     // layout; the capture above already recorded where each one was drawn.
     for (const element of now) settleRunning(element);
@@ -272,8 +276,10 @@ export class ListMotion {
     // its own layer, and hundreds sliding unseen would cost frames for
     // nothing. A reshuffle that big settles in place.
     const view = (container.closest("[data-glide-scroller]") ?? container).getBoundingClientRect();
-    const seen = (top: number, bottom: number) =>
-      bottom >= view.top - VIEW_MARGIN && top <= view.bottom + VIEW_MARGIN;
+    // A list with no scroller of its own is as tall as its page.
+    const first = Math.max(view.top, 0) - VIEW_MARGIN;
+    const last = Math.min(view.bottom, window.innerHeight) + VIEW_MARGIN;
+    const seen = (top: number, bottom: number) => bottom >= first && top <= last;
     const visibleMoves = moves.filter(([element, , dy]) => {
       const rect = element.getBoundingClientRect();
       return seen(rect.top, rect.bottom) || seen(rect.top + dy, rect.bottom + dy);

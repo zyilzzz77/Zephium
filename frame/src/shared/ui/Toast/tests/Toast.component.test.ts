@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import "$styles/global.css";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import Toast from "../Toast.svelte";
 
@@ -37,5 +38,36 @@ describe("Toast", () => {
     await render(Toast, { message: "Stays", closeLabel: "Dismiss", onclose: sticky });
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(sticky).not.toHaveBeenCalled();
+  });
+
+  it("stands still from its first frame while what it says arrives, once", async () => {
+    const seen: Element[] = [];
+    const note = (event: Event) => seen.push(event.target as Element);
+    document.addEventListener("animationstart", note);
+    onTestFinished(() => document.removeEventListener("animationstart", note));
+    const screen = await render(Toast, {
+      message: "Saved",
+      actionLabel: "Open",
+      closeLabel: "Dismiss",
+      onaction: () => {},
+      onclose: () => {},
+    });
+    const box = screen.getByRole("status").element();
+    const style = getComputedStyle(box);
+    expect(box.getAnimations()).toEqual([]);
+    expect(style.animationName).toBe("none");
+    expect(style.opacity).toBe("1");
+    const { left, right } = box.getBoundingClientRect();
+    expect((left + right) / 2).toBeCloseTo(window.innerWidth / 2, 0);
+
+    const parts = [...box.children];
+    expect(parts).toHaveLength(3);
+    await vi.waitFor(() => expect(seen).toEqual(parts));
+    await screen.rerender({ message: "Saved again" });
+    await expect.element(screen.getByRole("status")).toHaveTextContent("Saved again");
+    await Promise.all(parts.flatMap((part) => part.getAnimations().map((run) => run.finished)));
+    expect(seen).toEqual(parts);
+    // Nothing stays behind that would hold a fixed child to the box.
+    for (const part of parts) expect(getComputedStyle(part).translate).toBe("none");
   });
 });

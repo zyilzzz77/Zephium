@@ -457,6 +457,19 @@
     content: "";
   }
 
+  /* The window is cut to the card and cannot blend it with the page: the card
+     is there at once, and only what it holds arrives. */
+  .quality-picker > * {
+    animation: picker-content-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  @keyframes picker-content-in {
+    from {
+      opacity: 0;
+      translate: 0 6px;
+    }
+  }
+
   .head {
     display: flex;
     align-items: center;

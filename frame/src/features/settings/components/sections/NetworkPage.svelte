@@ -17,6 +17,7 @@
   import Icon from "$shared/ui/Icon";
   import Toast from "$shared/ui/Toast";
   import Field from "$shared/ui/Field";
+  import Fold from "$shared/ui/Fold";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import Select from "$shared/ui/Select";
   import SettingsGroup from "$shared/ui/SettingsGroup";
@@ -900,42 +901,44 @@
           </button>
 
           {#if authExpanded}
-            <div class="auth-fields">
-              <Field
-                label={m.network_proxy_username()}
-                autocomplete="off"
-                spellcheck={false}
-                bind:value={proxyUsername}
-                disabled={editingDisabled || saving}
-              />
-              <Field
-                label={m.network_proxy_password()}
-                type="password"
-                autocomplete="new-password"
-                placeholder={hasStoredPassword && !clearStoredPassword
-                  ? m.network_proxy_password_keep()
-                  : ""}
-                bind:value={proxyPassword}
-                disabled={editingDisabled || saving}
-                oninput={() => {
-                  if (proxyPassword.length > 0) clearStoredPassword = false;
-                }}
-              />
-              {#if hasStoredPassword && !clearStoredPassword}
-                <div class="auth-clear">
-                  <Button
-                    variant="ghost"
-                    disabled={editingDisabled || saving}
-                    onclick={() => {
-                      clearStoredPassword = true;
-                      proxyPassword = "";
-                    }}
-                  >
-                    {m.network_proxy_password_clear()}
-                  </Button>
-                </div>
-              {/if}
-            </div>
+            <Fold
+              ><div class="auth-fields">
+                <Field
+                  label={m.network_proxy_username()}
+                  autocomplete="off"
+                  spellcheck={false}
+                  bind:value={proxyUsername}
+                  disabled={editingDisabled || saving}
+                />
+                <Field
+                  label={m.network_proxy_password()}
+                  type="password"
+                  autocomplete="new-password"
+                  placeholder={hasStoredPassword && !clearStoredPassword
+                    ? m.network_proxy_password_keep()
+                    : ""}
+                  bind:value={proxyPassword}
+                  disabled={editingDisabled || saving}
+                  oninput={() => {
+                    if (proxyPassword.length > 0) clearStoredPassword = false;
+                  }}
+                />
+                {#if hasStoredPassword && !clearStoredPassword}
+                  <div class="auth-clear">
+                    <Button
+                      variant="ghost"
+                      disabled={editingDisabled || saving}
+                      onclick={() => {
+                        clearStoredPassword = true;
+                        proxyPassword = "";
+                      }}
+                    >
+                      {m.network_proxy_password_clear()}
+                    </Button>
+                  </div>
+                {/if}
+              </div></Fold
+            >
           {/if}
         </div>
       {/if}
@@ -1272,7 +1275,6 @@
 
   .auth-section {
     display: grid;
-    gap: 8px;
     padding: 8px 14px 12px;
     border-top: 1px solid var(--color-border);
   }
@@ -1301,6 +1303,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     gap: 10px;
+    padding-block-start: 8px;
   }
 
   .auth-clear {

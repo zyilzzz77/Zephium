@@ -1122,9 +1122,9 @@
     class="split-max-toast"
     role="status"
     aria-live="polite"
-    use:airspaceCut={{ key: "split-toast", active: splitMaxNotice }}
+    use:airspaceCut={{ key: "split-toast", active: splitMaxNotice, radius: 17 }}
   >
-    Maximum 3 split tabs at a time.
+    <span>Maximum 3 split tabs at a time.</span>
   </div>
 {/if}
 <BookmarkSavePopover />
@@ -1166,32 +1166,30 @@
     left: 50%;
     z-index: 60;
     padding: 8px 14px;
-    border: 1px solid var(--border);
     border-radius: var(--radius-capsule);
-    background: var(--color-raised, var(--row-active));
+    background: var(--color-raised);
     box-shadow: var(--row-rim);
     color: var(--color-text);
     font-size: 12px;
+
+    /* One line of 34px with its padding: the cut's radius is half of it. */
+    line-height: 18px;
+    white-space: nowrap;
     pointer-events: none;
     transform: translateX(-50%);
-    animation: split-toast-in var(--motion-fast) var(--ease-out);
+  }
+
+  /* The window is cut to the capsule and cannot blend it with the page: the
+     capsule is there at once, and only its words arrive. */
+  .split-max-toast > span {
+    display: block;
+    animation: split-toast-in var(--motion-base) var(--ease-emphasized);
   }
 
   @keyframes split-toast-in {
     from {
       opacity: 0;
-      transform: translate(-50%, 4px);
-    }
-
-    to {
-      opacity: 1;
-      transform: translate(-50%, 0);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .split-max-toast {
-      animation: none;
+      translate: 0 6px;
     }
   }
 

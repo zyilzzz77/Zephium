@@ -13,6 +13,11 @@ let refreshShared = () => {};
 export function refreshAirspaceCuts() {
   refreshShared();
 }
+/**
+ * Only open panels: one that closes loses its cut at once and is gone from over
+ * the page, though its last 70 ms still play over the chrome. Kept until they
+ * end, the cut would show the panel fading to a flat box, never to the page.
+ */
 const SELECTOR = [
   '.ui-disclosure-panel[data-open="true"]:not([data-airspace-key])',
   '.space-panel[data-open="true"]:not([data-airspace-key])',
@@ -22,9 +27,43 @@ const SELECTOR = [
 
 type Cut = { x: number; y: number; width: number; height: number; radius: number };
 
+/**
+ * Where an element comes to rest. Its own `scale` and `translate`, while one of
+ * them is under way, are taken back out, so a panel is cut at its final size
+ * from the first frame and not clipped as it grows. Those two rest at none; a
+ * `transform` is part of where the element sits and is left as it is.
+ */
+function restingRect(element: Element) {
+  const rect = element.getBoundingClientRect();
+  let { left, top, width, height } = rect;
+  const moving = element
+    .getAnimations()
+    .some(({ playState }) => playState === "running" || playState === "paused");
+  if (moving) {
+    const style = getComputedStyle(element);
+    const pair = (value: string, rest: number, both: boolean): [number, number] => {
+      const [x = rest, y = both ? x : rest] = value
+        .split(" ")
+        .map((part) => Number.parseFloat(part))
+        .map((part) => (Number.isFinite(part) ? part : rest));
+      return [x, y];
+    };
+    const [scaleX, scaleY] = pair(style.scale, 1, true);
+    const [moveX, moveY] = pair(style.translate, 0, false);
+    const [originX, originY] = pair(style.transformOrigin, 0, false);
+    if (scaleX > 0 && scaleY > 0) {
+      left -= moveX + originX * (1 - scaleX);
+      top -= moveY + originY * (1 - scaleY);
+      width /= scaleX;
+      height /= scaleY;
+    }
+  }
+  return { left, top, right: left + width, bottom: top + height, width, height };
+}
+
 /** Clamps an element's rect to the window, as a native airspace cut wants. */
 function cutOf(element: Element, radius: number): Cut | null {
-  const rect = element.getBoundingClientRect();
+  const rect = restingRect(element);
   if (rect.width < 1 || rect.height < 1) return null;
   const left = Math.max(0, rect.left);
   const top = Math.max(0, rect.top);
@@ -33,6 +72,31 @@ function cutOf(element: Element, radius: number): Cut | null {
   if (right - left < 1 || bottom - top < 1) return null;
   return { x: left, y: top, width: right - left, height: bottom - top, radius };
 }
+
+/**
+ * What popovers want cut, the newest last, and what was last sent for each
+ * key. Two can share a key for a moment, a toast leaving as the next arrives: the
+ * newest has the cut, and the one that goes takes only its own away.
+ */
+let claims: readonly { key: string; cuts: Cut[] }[] = [];
+const sent: Record<string, string> = {};
+
+function publish(key: string) {
+  const cuts = claims.findLast((claim) => claim.key === key)?.cuts ?? [];
+  const encoded = JSON.stringify(cuts);
+  if (encoded === (sent[key] ?? "[]")) return;
+  sent[key] = encoded;
+  void commands.airspaceCuts(key, cuts).catch(() => {});
+}
+
+/** Ends of motion after which an element may sit elsewhere. */
+const SETTLED = [
+  "animationend",
+  "animationcancel",
+  "transitionend",
+  "transitioncancel",
+  "introend",
+] as const;
 
 /**
  * Svelte action reporting one popover under its own airspace key, so chrome
@@ -45,19 +109,19 @@ export function airspaceCut(
   params: { key: string; active: boolean; radius?: number },
 ) {
   let current = params;
-  let last = "[]";
   let frame = 0;
   let disposed = false;
-  const send = (key: string, rects: Cut[]) => {
-    const encoded = JSON.stringify(rects);
-    if (encoded === last) return;
-    last = encoded;
-    void commands.airspaceCuts(key, rects).catch(() => {});
-  };
+  const claim = { key: params.key, cuts: [] as Cut[] };
   const clear = (key: string) => {
-    if (last === "[]") return;
-    last = "[]";
-    void commands.airspaceCuts(key, []).catch(() => {});
+    claims = claims.filter((other) => other !== claim);
+    publish(key);
+  };
+  const send = (key: string, cut: Cut | null) => {
+    if (!cut) return clear(key);
+    claim.key = key;
+    claim.cuts = [cut];
+    if (!claims.includes(claim)) claims = [...claims, claim];
+    publish(key);
   };
   const measure = () => {
     frame = 0;
@@ -66,8 +130,7 @@ export function airspaceCut(
       clear(current.key);
       return;
     }
-    const cut = cutOf(node, current.radius ?? 14);
-    send(current.key, cut ? [cut] : []);
+    send(current.key, cutOf(node, current.radius ?? 14));
   };
   const schedule = () => {
     if (!frame && !disposed) frame = requestAnimationFrame(measure);
@@ -77,6 +140,7 @@ export function airspaceCut(
   const mutation = new MutationObserver(schedule);
   mutation.observe(node, { subtree: true, childList: true, characterData: true, attributes: true });
   window.addEventListener("resize", schedule);
+  for (const type of SETTLED) node.addEventListener(type, schedule);
   if (current.active) schedule();
   return {
     update(next: { key: string; active: boolean; radius?: number }) {
@@ -94,6 +158,7 @@ export function airspaceCut(
       resize.disconnect();
       mutation.disconnect();
       window.removeEventListener("resize", schedule);
+      for (const type of SETTLED) node.removeEventListener(type, schedule);
       if (frame) cancelAnimationFrame(frame);
       clear(current.key);
     },
@@ -132,14 +197,9 @@ export function installAirspaceCuts(): () => void {
     watch();
     const rects: Cut[] = [];
     for (const element of document.querySelectorAll<HTMLElement>(SELECTOR)) {
-      const rect = element.getBoundingClientRect();
-      if (rect.width < 1 || rect.height < 1) continue;
-      const left = Math.max(0, rect.left);
-      const top = Math.max(0, rect.top);
-      const right = Math.min(window.innerWidth, rect.right);
-      const bottom = Math.min(window.innerHeight, rect.bottom);
-      if (right - left < 1 || bottom - top < 1) continue;
-      rects.push({ x: left, y: top, width: right - left, height: bottom - top, radius: 18 });
+      const cut = cutOf(element, 18);
+      if (!cut) continue;
+      rects.push(cut);
       if (rects.length >= 8) break;
     }
     send(rects);

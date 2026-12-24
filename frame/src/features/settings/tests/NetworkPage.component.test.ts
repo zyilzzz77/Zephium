@@ -293,4 +293,23 @@ describe("NetworkPage", () => {
     expect(screen.getByRole("alertdialog").elements()).toHaveLength(0);
     await expect.element(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
+
+  it("takes the proxy password field out of the page once it is folded up", async () => {
+    const base = makeState();
+    const config = {
+      ...base.global,
+      proxy: { ...base.global.proxy, mode: "manual", host: "proxy.example" },
+    };
+    native.networkStateGet.mockResolvedValue({ ...base, global: config, effective: config });
+    const screen = await render(NetworkPage);
+    const password = () => screen.container.querySelector('input[type="password"]');
+    const toggle = screen.getByRole("button", { name: "Proxy authentication" });
+
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(password()).not.toBeNull();
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(password).toBeNull();
+  });
 });

@@ -44,7 +44,7 @@
     <div
       class="prism-toast"
       data-airspace-key="prism-toast"
-      use:toastCut={{ key: "prism-toast", active: notice !== null, radius: 14 }}
+      use:toastCut={{ key: "prism-toast", active: notice !== null, radius: 18 }}
     >
       <Toast
         message={notice.message}

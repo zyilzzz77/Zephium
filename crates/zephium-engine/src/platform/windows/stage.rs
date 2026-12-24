@@ -1358,15 +1358,10 @@ impl Stage {
 static CHROME_TEXT_SCALE: AtomicU64 = AtomicU64::new(0);
 
 /// The in-app reduced-motion preference, so native card and page motion can
-/// take the same brief micro-fade the chrome's CSS does.
-static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
-
-pub fn set_reduce_motion(reduce: bool) {
-    REDUCE_MOTION.store(reduce, Ordering::Release);
-}
-
+/// take the same brief micro-fade the chrome's CSS does. The one the pages
+/// have: it is read before the first view is built and follows every change.
 fn reduced_motion() -> bool {
-    REDUCE_MOTION.load(Ordering::Acquire)
+    crate::smooth_scroll().reduce_motion
 }
 
 /// Records the text-scale part of the chrome WebView's rasterization scale.
@@ -2883,6 +2878,41 @@ mod tests {
         assert_eq!(effective_scale(120, 1.0), 1.25);
         assert_eq!(effective_scale(120, 1.25), 1.5625);
         assert_eq!(effective_scale(144, 1.0), 1.5);
+    }
+
+    #[test]
+    fn card_and_page_take_the_brief_motion_the_preference_asks_for() {
+        use super::{CardMotion, Slide, SIDEBAR_REDUCED};
+        use std::time::Instant;
+        let started = Instant::now();
+        let card = CardMotion {
+            started,
+            from: 1.0,
+            to: 0.0,
+        };
+        let page = Slide {
+            started,
+            origin: (0.0, 0.0),
+            size: (800.0, 600.0),
+            from: 0.0,
+            to: 240.0,
+            beside: false,
+        };
+        let brief = started + SIDEBAR_REDUCED;
+        let before = crate::smooth_scroll();
+        let ask = |reduce_motion| {
+            crate::set_smooth_scroll(crate::SmoothScroll {
+                reduce_motion,
+                ..before
+            });
+        };
+        ask(false);
+        let calm = (card.at(brief).1, page.offset(brief).is_none());
+        ask(true);
+        let reduced = (card.at(brief).1, page.offset(brief).is_none());
+        crate::set_smooth_scroll(before);
+        assert_eq!(calm, (false, false));
+        assert_eq!(reduced, (true, true));
     }
 
     #[test]

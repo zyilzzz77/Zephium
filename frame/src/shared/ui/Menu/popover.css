@@ -14,6 +14,12 @@
   min-width: 168px;
   max-height: var(--bits-floating-available-height, 420px);
   transform-origin: var(--bits-floating-transform-origin, top);
+
+  /* Where the menu sets out from: its trigger, on whichever side it was placed.
+     Read by the keyframes as they play, so a menu flipped to the other side as
+     it opens still comes from the right one. */
+  --menu-travel: 0 -6px;
+
   animation:
     ui-menu-fade var(--motion-fast) var(--ease-out),
     ui-menu-in var(--motion-base) var(--ease-out);
@@ -23,6 +29,18 @@
    height of the window. */
 .ui-menu.ui-menu-sub {
   max-height: min(344px, var(--bits-floating-available-height, 344px));
+}
+
+.ui-menu[data-side="top"] {
+  --menu-travel: 0 6px;
+}
+
+.ui-menu[data-side="left"] {
+  --menu-travel: 6px 0;
+}
+
+.ui-menu[data-side="right"] {
+  --menu-travel: -6px 0;
 }
 
 .ui-menu[data-state="closed"] {
@@ -35,23 +53,26 @@
   }
 }
 
+/* `scale` and `translate`, never `transform`: airspaceCut takes those two back
+   out to find where a panel comes to rest. */
 @keyframes ui-menu-in {
   from {
-    transform: scale(0.96) translateY(-4px);
+    scale: 0.96;
+    translate: var(--menu-travel, 0 -6px);
   }
 }
 
 /* A pop-up grows from the row it opened on, so it has no travel of its own. */
 @keyframes ui-select-in {
   from {
-    transform: scale(0.97);
+    scale: 0.97;
   }
 }
 
 @keyframes ui-menu-out {
   to {
     opacity: 0;
-    transform: scale(0.985);
+    scale: 0.985;
   }
 }
 

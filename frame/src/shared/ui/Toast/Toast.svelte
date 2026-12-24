@@ -59,7 +59,19 @@
     color: var(--color-text);
     font-size: var(--text-label);
     transform: translateX(-50%);
-    animation: toast-in var(--motion-fast) var(--ease-out);
+  }
+
+  /* Over a page the window is cut to the box and cannot blend it: the box is
+     there at once, and only what it says arrives. */
+  .ui-toast > * {
+    animation: toast-content-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  @keyframes toast-content-in {
+    from {
+      opacity: 0;
+      translate: 0 6px;
+    }
   }
 
   .ui-toast[data-tone="success"] {
@@ -113,23 +125,5 @@
   .close:focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 1px;
-  }
-
-  @keyframes toast-in {
-    from {
-      opacity: 0;
-      transform: translate(-50%, 6px);
-    }
-
-    to {
-      opacity: 1;
-      transform: translate(-50%, 0);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .ui-toast {
-      animation: none;
-    }
   }
 </style>

@@ -89,22 +89,23 @@
         onclick={() => panel.dismiss()}
       />
     </header>
-    {#if enabled}
-      <div class="body" use:smoothScroll>
+    <!-- One middle for both, so turning the history on does not enter again. -->
+    <div class="body" use:smoothScroll>
+      {#if enabled}
         <ClipboardList bind:search onpaste={(id) => void panel.paste(id)} />
-      </div>
-    {:else}
-      <div class="start">
-        <p>{m.clipboard_off_help()}</p>
-        <p>{m.clipboard_privacy()}</p>
-        <Button
-          variant="primary"
-          disabled={preferences.saving()}
-          onclick={() => void preferences.set("clipboard.enabled", "true")}
-          >{m.clipboard_enable()}</Button
-        >
-      </div>
-    {/if}
+      {:else}
+        <div class="start">
+          <p>{m.clipboard_off_help()}</p>
+          <p>{m.clipboard_privacy()}</p>
+          <Button
+            variant="primary"
+            disabled={preferences.saving()}
+            onclick={() => void preferences.set("clipboard.enabled", "true")}
+            >{m.clipboard_enable()}</Button
+          >
+        </div>
+      {/if}
+    </div>
     <footer>
       <button type="button" class="all" onclick={openHistory}>
         <span>{m.clipboard_open_settings()}</span>
@@ -118,7 +119,7 @@
     <div
       class="clipboard-toast"
       data-airspace-key="clipboard-toast"
-      use:toastCut={{ key: "clipboard-toast", active: true, radius: 14 }}
+      use:toastCut={{ key: "clipboard-toast", active: true, radius: 18 }}
     >
       <Toast
         message={notice.text === "ready" ? m.clipboard_ready() : m.clipboard_failed()}
@@ -154,6 +155,19 @@
     outline: none;
   }
 
+  /* The window is cut to the panel and cannot blend it with the page: the panel
+     is there at once, and only what it holds arrives. */
+  .clipboard-panel > * {
+    animation: panel-content-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  @keyframes panel-content-in {
+    from {
+      opacity: 0;
+      translate: 0 6px;
+    }
+  }
+
   header {
     display: flex;
     align-items: center;
@@ -170,6 +184,11 @@
     min-height: 0;
     overflow: hidden auto;
     overscroll-behavior: contain;
+  }
+
+  /* Nothing here to scroll, and the button's focus ring would be cut off. */
+  .body:has(> .start) {
+    overflow: visible;
   }
 
   .start {

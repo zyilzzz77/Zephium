@@ -1,5 +1,7 @@
 /* One switch for both the OS preference and the in-app setting. Durations
-   collapse to a frame instead of zero so transitionend/animationend still fire. */
+   collapse to a frame instead of zero so transitionend/animationend still fire.
+   An animation's delay goes too: it would hold a staggered row out of sight. A
+   transition's stays, since hover intent waits on it. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -7,6 +9,7 @@
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
   }
 }
@@ -17,5 +20,6 @@
   scroll-behavior: auto !important;
   transition-duration: 0.01ms !important;
   animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
   animation-iteration-count: 1 !important;
 }

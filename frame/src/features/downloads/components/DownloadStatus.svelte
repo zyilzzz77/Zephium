@@ -4,6 +4,7 @@
   import { DownloadSession, downloadProgress, formatDownloadBytes } from "$domain/downloads";
   import * as attention from "$session/attention.svelte";
   import type { DownloadState, DownloadView } from "$shared/ipc/bindings";
+  import { duration } from "$shared/lib/motion";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import FileGlyph from "./FileGlyph.svelte";
@@ -40,9 +41,6 @@
   };
   /** After the pointer leaves a card it was resting on. */
   const LINGER_AFTER_HOVER = 2500;
-  /** Matches the exit animation below; reduced motion just removes the card. */
-  const EXIT = 140;
-
   const live = (entry: DownloadView) =>
     ["pending", "receiving", "paused", "held", "cancelling", "finalizing"].includes(entry.state);
   let active = $derived(session.entries.filter(live));
@@ -117,7 +115,8 @@
       dismissed = key;
       leaving = false;
       if (finishedKey === key) focused = false;
-    }, EXIT);
+      // As long as the exit below takes; reduced motion just removes the card.
+    }, duration("fast"));
   }
 
   /** The finished card the pointer rested on; it then leaves sooner once let go. */

@@ -30,6 +30,7 @@
   import SearchField from "$shared/ui/SearchField";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import * as m from "$shared/i18n/messages";
+  import { ListMotion } from "$shared/lib/list-motion";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
   import { copyFile, fileDrag } from "$session/file-handoff";
   import * as notices from "$session/notice.svelte";
@@ -86,6 +87,29 @@
     }),
   );
   let groups = $derived(groupJobs(shown, today));
+
+  // What lies below a job that goes or changes group closes up, across groups.
+  // Judged by all the jobs, so a search or a filter moves nothing, and by their
+  // state alone, so progress is not even measured. A list that grew was loaded
+  // or added to, and another Space's is another list: they are simply there.
+  let queue = $state<HTMLElement>();
+  const motion = new ListMotion({ deep: true });
+  let count = 0;
+  let space: string | null = null;
+  let shape = $derived(all.map((job) => job.id + job.status).join());
+  $effect.pre(() => {
+    void shape;
+    untrack(() => {
+      if (all.length <= count && space === prism.spaceId()) motion.capture(queue);
+      count = all.length;
+      space = prism.spaceId();
+    });
+  });
+  $effect(() => {
+    void shape;
+    untrack(() => motion.play(queue));
+  });
+
   let anyRunning = $derived(all.some(isRunning));
   let anyPaused = $derived(all.some((job) => job.status === "paused"));
   let anyFinished = $derived(
@@ -203,6 +227,7 @@
   {@const name = nameOf(job)}
   {@const unfinished = isRunning(job) || job.status === "paused"}
   <li
+    data-motion-key={job.id}
     data-status={job.status}
     title={job.status === "completed" ? m.file_drag_hint() : undefined}
     use:fileDrag={{ file: fileOf(job), onend: handedOver }}
@@ -234,6 +259,7 @@
           >{m.prism_notice_sign_in_unread()}</span
         >{/if}
       {#if job.status === "failed"}<DownloadTrouble
+          fold
           error={job.error}
           detail={job.error_detail}
           help={job.error_help}
@@ -365,7 +391,7 @@
       </section>
     </div>
 
-    <section class="card queue" aria-label={m.prism_queue_title()}>
+    <section class="card queue" bind:this={queue} aria-label={m.prism_queue_title()}>
       <h2 class="sr-only">{m.prism_queue_title()}</h2>
       <div class="toolbar">
         <span class="tabs"
@@ -406,7 +432,7 @@
 
       {#each groups as group (group.key)}
         <section class="group" data-group={group.key} aria-labelledby={`${uid}-${group.key}`}>
-          <h3 class="caps" id={`${uid}-${group.key}`}>
+          <h3 class="caps" data-motion-key={group.key} id={`${uid}-${group.key}`}>
             {groupTitles[group.key](String(group.jobs.length))}
           </h3>
           <ul>
@@ -672,7 +698,8 @@
     min-width: 0;
   }
 
-  .group h3 {
+  /* Also where it fades alone, its group gone. */
+  h3 {
     padding-inline-start: 8px;
   }
 

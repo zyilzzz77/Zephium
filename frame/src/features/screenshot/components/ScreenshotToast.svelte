@@ -131,6 +131,26 @@
     color: var(--color-text);
   }
 
+  /* The window is cut to the box and cannot blend it with the page: the box is
+     there at once, its words arrive and the picture settles in its frame. */
+  .copy,
+  .close {
+    animation: shot-content-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  @keyframes shot-content-in {
+    from {
+      opacity: 0;
+      translate: 0 6px;
+    }
+  }
+
+  @keyframes shot-settle {
+    from {
+      scale: 0.9;
+    }
+  }
+
   .picture {
     display: grid;
     place-items: center;
@@ -154,6 +174,7 @@
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+    animation: shot-settle var(--motion-base) var(--ease-snap);
   }
 
   .copy {

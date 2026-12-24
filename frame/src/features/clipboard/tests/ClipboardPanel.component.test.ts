@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { ClipboardUse } from "$shared/ipc/bindings";
@@ -13,6 +13,7 @@ const native = vi.hoisted(() => ({
   use: vi.fn(),
   panel: vi.fn(),
   run: vi.fn(),
+  cuts: vi.fn(async (_key: string, _cuts: unknown[]) => true),
 }));
 
 vi.mock("$shared/platform", async (original) => ({
@@ -23,7 +24,7 @@ vi.mock("$shared/platform", async (original) => ({
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
-    airspaceCuts: () => Promise.resolve(null as never),
+    airspaceCuts: native.cuts,
     settingGet: async (key: string) => native.settings[key] ?? null,
     settingSet: async (key: string, value: string) => {
       native.settings[key] = value;
@@ -141,4 +142,77 @@ test("the full history opens in Settings", async () => {
   await expect
     .element(page.getByRole("dialog", { name: "Clipboard history" }))
     .not.toBeInTheDocument();
+});
+
+/** What starts to animate from now on, in the order it does. */
+function entrances() {
+  const seen: Element[] = [];
+  const note = (event: Event) => seen.push(event.target as Element);
+  document.addEventListener("animationstart", note);
+  onTestFinished(() => document.removeEventListener("animationstart", note));
+  return seen;
+}
+
+/** The window is cut to the plate and cannot blend: it is whole from its first
+ *  frame, and every cut asked for is the box and the corners it has at rest. */
+function expectStill(plate: Element, key: string) {
+  const style = getComputedStyle(plate);
+  expect(plate.getAnimations()).toEqual([]);
+  expect([style.animationName, style.opacity, style.scale, style.translate]).toEqual([
+    "none",
+    "1",
+    "none",
+    "none",
+  ]);
+  const { x, y, width, height } = plate.getBoundingClientRect();
+  const cuts = native.cuts.mock.calls.filter(([name]) => name === key).map(([, cut]) => cut);
+  expect(cuts.length).toBeGreaterThan(0);
+  const radius = Number.parseFloat(style.borderTopLeftRadius);
+  for (const cut of cuts) expect(cut).toEqual([{ x, y, width, height, radius }]);
+}
+
+test("the panel stands still while its parts arrive, and a search brings none again", async () => {
+  await render(ClipboardPanel);
+  const seen = entrances();
+  panel.show();
+  const dialog = page.getByRole("dialog", { name: "Clipboard history" });
+  await expect.element(dialog).toBeVisible();
+  const plate = dialog.element();
+  const parts = [...plate.children];
+  const entered = () => seen.filter((node) => node === plate || node.parentElement === plate);
+  await vi.waitFor(() => expect(entered()).toEqual(parts));
+  await page.getByRole("searchbox", { name: "Search text, websites or apps" }).fill("notepad");
+  await expect.poll(() => page.getByRole("listitem").elements().length).toBe(1);
+  expect([...plate.children]).toEqual(parts);
+  expect(entered()).toEqual(parts);
+  native.cuts.mockClear();
+  (plate as HTMLElement).style.width = "300px";
+  await vi.waitFor(() => expectStill(plate, "clipboard-panel"));
+});
+
+test("turning the history on changes the panel's middle without entering again", async () => {
+  native.settings = {};
+  preferences.dispose();
+  await preferences.init();
+  await render(ClipboardPanel);
+  const seen = entrances();
+  panel.show();
+  const dialog = page.getByRole("dialog", { name: "Clipboard history" });
+  await expect.element(dialog).toBeVisible();
+  const plate = dialog.element();
+  const parts = [...plate.children];
+  const entered = () => seen.filter((node) => node.parentElement === plate);
+  await vi.waitFor(() => expect(entered()).toEqual(parts));
+  await page.getByRole("button", { name: "Enable clipboard history" }).click();
+  await expect.element(entryOf("git clone")).toBeVisible();
+  expect([...plate.children]).toEqual(parts);
+  expect(entered()).toEqual(parts);
+});
+
+test("the hint is cut to its own corners", async () => {
+  await render(ClipboardPanel);
+  panel.show();
+  await page.getByRole("button", { name: "Paste git clone", exact: false }).click();
+  await expect.element(page.getByText("Copied. Press Ctrl+V to paste.")).toBeVisible();
+  await vi.waitFor(() => expectStill(document.querySelector(".ui-toast")!, "clipboard-toast"));
 });

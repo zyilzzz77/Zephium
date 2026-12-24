@@ -106,7 +106,7 @@ mod platform;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
     bridge_caption_keys, chrome_text_scale, forget_window_caption_offset, record_middle_click,
-    set_chrome_text_scale, set_reduce_motion, set_window_caption_offset, watch_middle_clicks,
+    set_chrome_text_scale, set_window_caption_offset, watch_middle_clicks,
 };
 /// Other platforms keep layout and WebView pixels on the same scale.
 #[cfg(not(target_os = "windows"))]
@@ -115,9 +115,6 @@ pub fn chrome_text_scale() -> f64 {
 }
 #[cfg(not(target_os = "windows"))]
 pub fn set_chrome_text_scale(_scale: f64) {}
-
-#[cfg(not(target_os = "windows"))]
-pub fn set_reduce_motion(_reduce: bool) {}
 
 pub use host::smooth_scroll::SmoothScroll;
 

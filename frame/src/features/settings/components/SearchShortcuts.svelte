@@ -6,6 +6,7 @@
   import SettingsGroup from "$shared/ui/SettingsGroup";
   import Switch from "$shared/ui/Switch";
   import Field from "$shared/ui/Field";
+  import Fold from "$shared/ui/Fold";
   import Button from "$shared/ui/Button";
   import IconButton from "$shared/ui/IconButton";
   import FavIcon from "$shared/ui/FavIcon";
@@ -16,6 +17,8 @@
 
   let invalid = $state(false);
   let adding = $state(false);
+  // Opened again while still folding up, the form starts empty.
+  let opened = $state(0);
   let more = $state(false);
   let entries = $derived(preferences.searchShortcuts());
   // What is on comes first; the rest wait under one row, so the list is as
@@ -126,45 +129,57 @@
 <SettingsGroup title={m.search_shortcuts_title()} description={m.search_shortcuts_help()}>
   <ul class="shortcuts" aria-label={m.search_shortcuts_title()}>
     {#each on as entry (entry.id)}{@render row(entry)}{/each}
-    {#if more}{#each off as entry (entry.id)}{@render row(entry)}{/each}{/if}
   </ul>
+  <!-- The length is asked inside: a fold keeps what it held as it leaves, so
+       the last row to move up would be drawn in both lists. -->
+  {#if more}<Fold
+      >{#if off.length}<ul
+          class="shortcuts rest"
+          class:after={on.length > 0}
+          aria-label={m.search_shortcuts_more({ count: off.length })}
+        >
+          {#each off as entry (entry.id)}{@render row(entry)}{/each}
+        </ul>{/if}</Fold
+    >{/if}
   {#if invalid}<p class="invalid" role="alert">
       {m.search_shortcut_invalid({ query: "{query}" })}
     </p>{/if}
   {#if adding}
-    <form class="add" onsubmit={add}>
-      <Field
-        name="name"
-        label={m.search_shortcut_name()}
-        maxlength={80}
-        required
-        disabled={preferences.saving()}
-      />
-      <Field
-        name="keyword"
-        label={m.search_shortcut_keyword()}
-        maxlength={32}
-        required
-        spellcheck={false}
-        disabled={preferences.saving()}
-      />
-      <Field
-        class="url"
-        name="url"
-        label={m.search_shortcut_url({ query: "{query}" })}
-        placeholder={"https://example.com/search?q={query}"}
-        maxlength={2048}
-        required
-        spellcheck={false}
-        disabled={preferences.saving()}
-      />
-      <div class="actions">
-        <Button variant="ghost" onclick={() => (adding = false)}>{m.action_cancel()}</Button>
-        <Button type="submit" disabled={preferences.saving() || entries.length >= 64}
-          >{m.action_add()}</Button
-        >
-      </div>
-    </form>
+    <Fold
+      >{#key opened}<form class="add" onsubmit={add}>
+          <Field
+            name="name"
+            label={m.search_shortcut_name()}
+            maxlength={80}
+            required
+            disabled={preferences.saving()}
+          />
+          <Field
+            name="keyword"
+            label={m.search_shortcut_keyword()}
+            maxlength={32}
+            required
+            spellcheck={false}
+            disabled={preferences.saving()}
+          />
+          <Field
+            class="url"
+            name="url"
+            label={m.search_shortcut_url({ query: "{query}" })}
+            placeholder={"https://example.com/search?q={query}"}
+            maxlength={2048}
+            required
+            spellcheck={false}
+            disabled={preferences.saving()}
+          />
+          <div class="actions">
+            <Button variant="ghost" onclick={() => (adding = false)}>{m.action_cancel()}</Button>
+            <Button type="submit" disabled={preferences.saving() || entries.length >= 64}
+              >{m.action_add()}</Button
+            >
+          </div>
+        </form>{/key}</Fold
+    >
   {/if}
   <div class="foot">
     {#if off.length}<Button variant="ghost" onclick={() => (more = !more)}
@@ -172,8 +187,12 @@
           ? m.search_shortcuts_fewer()
           : m.search_shortcuts_more({ count: off.length })}</Button
       >{/if}
-    {#if !adding}<Button variant="ghost" onclick={() => (adding = true)}
-        >{m.search_shortcut_add()}</Button
+    {#if !adding}<Button
+        variant="ghost"
+        onclick={() => {
+          opened += 1;
+          adding = true;
+        }}>{m.search_shortcut_add()}</Button
       >{/if}
     <span class="spacer"></span>
     <Button variant="ghost" disabled={preferences.saving()} onclick={() => void save("")}
@@ -205,7 +224,8 @@
     grid-template-columns: 18px minmax(0, 1fr) 132px auto auto;
   }
 
-  .shortcut + .shortcut::before {
+  .shortcut + .shortcut::before,
+  .rest.after > .shortcut:first-child::before {
     content: "";
     position: absolute;
     inset-inline: 48px 0;

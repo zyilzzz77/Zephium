@@ -11,6 +11,7 @@
     help = null,
     site = null,
     onsettings,
+    fold = false,
   }: {
     error: string | null;
     detail?: string | null;
@@ -18,6 +19,9 @@
     site?: string | null;
     /** Opens the download settings, where the sign-in and yt-dlp are. */
     onsettings?: () => void;
+    /** "Detail" opens smoothly. Not for a panel over a web page: the window is
+     *  cut to that panel, and a height on the move would cut it every frame. */
+    fold?: boolean;
   } = $props();
   let tips = $derived(troubleTips(error, site, help));
 </script>
@@ -31,7 +35,7 @@
           >{m.prism_tip_settings()}</button
         >{/if}
     {/if}
-    {#if detail}<details>
+    {#if detail}<details class:fold>
         <summary>{m.prism_tip_detail()}</summary>
         <p class="detail">{detail}</p>
       </details>{/if}
@@ -54,6 +58,13 @@
     overflow-wrap: anywhere;
     cursor: default;
     user-select: text;
+    animation: trouble-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  @keyframes trouble-in {
+    from {
+      opacity: 0;
+    }
   }
 
   p {
@@ -100,9 +111,44 @@
     outline-offset: 2px;
   }
 
+  /* The pace sits on the element, which takes nothing from it itself: the
+     reduced-motion switch reaches elements, not ::details-content. */
+  .fold {
+    transition: none var(--motion-fast) var(--ease-exit);
+  }
+
+  .fold[open] {
+    transition: none var(--motion-base) var(--ease-emphasized);
+  }
+
+  /* Its content stays painted until the row has closed, then is skipped, out of
+     reach of the keyboard and a screen reader, as in any closed <details>. */
+  .fold::details-content {
+    display: grid;
+    grid-template: 0fr / minmax(0, 1fr);
+    transition: inherit;
+    transition-property: grid-template-rows, content-visibility;
+    transition-behavior: allow-discrete;
+  }
+
+  .fold[open]::details-content {
+    grid-template-rows: 1fr;
+  }
+
   .detail {
-    padding-block-start: 4px;
     font-family: var(--font-mono);
     font-size: 11px;
+  }
+
+  /* Space that folds away with the text; padding would keep its height. */
+  .detail::before {
+    display: block;
+    block-size: 4px;
+    content: "";
+  }
+
+  .fold .detail {
+    overflow-y: clip;
+    min-block-size: 0;
   }
 </style>

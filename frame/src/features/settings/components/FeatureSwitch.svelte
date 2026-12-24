@@ -230,7 +230,7 @@
   }
 
   .confirm[open] {
-    animation: interface-fade var(--motion-base) var(--ease-out);
+    animation: settings-dialog-in var(--motion-base) var(--ease-emphasized);
   }
 
   .confirm h2 {

@@ -1,4 +1,4 @@
-import { duration, easing, reducedMotion } from "$shared/lib/motion";
+import { curve, duration, reducedMotion } from "$shared/lib/motion";
 
 /**
  * The sliding sidebar panel's explicit, interruptible motion state machine.
@@ -32,53 +32,11 @@ export interface MotionClock {
   cancel(id: number): void;
 }
 
-/** Evaluates a CSS `cubic-bezier(x1, y1, x2, y2)` the way a browser does. */
-export function parseCubicBezier(definition: string): (t: number) => number {
-  const match = /cubic-bezier\(\s*([^)]+)\)/u.exec(definition);
-  if (!match) return (t) => t;
-  const body = match[1];
-  if (!body) return (t) => t;
-  const points = body.split(",").map((part) => Number.parseFloat(part.trim()));
-  if (points.length !== 4 || points.some((value) => !Number.isFinite(value))) return (t) => t;
-  const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = points;
-  const component = (s: number, a: number, b: number) => {
-    const inverse = 1 - s;
-    return 3 * inverse * inverse * s * a + 3 * inverse * s * s * b + s * s * s;
-  };
-  const slope = (s: number, a: number, b: number) => {
-    const inverse = 1 - s;
-    return 3 * inverse * inverse * a + 6 * inverse * s * (b - a) + 3 * s * s * (1 - b);
-  };
-  return (t: number) => {
-    if (!Number.isFinite(t) || t <= 0) return 0;
-    if (t >= 1) return 1;
-    let s = t;
-    for (let i = 0; i < 8; i++) {
-      const error = component(s, x1, x2) - t;
-      if (Math.abs(error) < 1e-6) return component(s, y1, y2);
-      const derivative = slope(s, x1, x2);
-      if (Math.abs(derivative) < 1e-6) break;
-      s -= error / derivative;
-    }
-    let low = 0;
-    let high = 1;
-    s = t;
-    for (let i = 0; i < 32; i++) {
-      const x = component(s, x1, x2);
-      if (Math.abs(x - t) < 1e-6) break;
-      if (x < t) low = s;
-      else high = s;
-      s = (low + high) / 2;
-    }
-    return component(s, y1, y2);
-  };
-}
-
 const tokenTiming = (): MotionTiming => ({
   open: duration("sidebar-open"),
   close: duration("sidebar-close"),
   reduced: Math.min(100, duration("sidebar-reduced")),
-  ease: parseCubicBezier(easing("sidebar")),
+  ease: curve("sidebar"),
 });
 
 const browserClock: MotionClock = {

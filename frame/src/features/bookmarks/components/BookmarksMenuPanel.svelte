@@ -191,138 +191,161 @@
     role="dialog"
     aria-label={m.bookmarks_menu_label()}
     data-airspace-key="bookmarks-menu"
+    data-menu-material="opaque"
     style:left={position.left}
     style:top={position.top}
     style:width={position.width}
     style:max-height={position.maxHeight}
-    use:airspaceCut={{ key: "bookmarks-menu", active: bookmarksMenu.open }}
+    use:airspaceCut={{ key: "bookmarks-menu", active: bookmarksMenu.open, radius: 22 }}
   >
-    <label class="menu-search">
-      <Icon icon={Search01Icon} size={14} />
-      <input
-        bind:this={searchInput}
-        type="search"
-        autocomplete="off"
-        spellcheck="false"
-        aria-label={m.bookmarks_menu_search()}
-        placeholder={m.bookmarks_menu_search()}
-        value={bookmarksMenu.query}
-        oninput={(event) => {
-          bookmarksMenu.query = event.currentTarget.value;
-          bookmarksMenu.active = 0;
-        }}
-      />
-    </label>
-    {#if folders.length > 0}
-      <div class="menu-folders" role="group" aria-label={m.bookmark_save_folder()}>
-        <button
-          type="button"
-          class="folder-pill"
-          class:active={bookmarksMenu.folder === null}
-          onclick={() => {
-            bookmarksMenu.folder = null;
+    <div class="menu-content">
+      <label class="menu-search">
+        <Icon icon={Search01Icon} size={14} />
+        <input
+          bind:this={searchInput}
+          type="search"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label={m.bookmarks_menu_search()}
+          placeholder={m.bookmarks_menu_search()}
+          value={bookmarksMenu.query}
+          oninput={(event) => {
+            bookmarksMenu.query = event.currentTarget.value;
             bookmarksMenu.active = 0;
-          }}>{m.bookmarks_menu_all()}</button
-        >
-        {#each folders as folder (folder.id)}
+          }}
+        />
+      </label>
+      {#if folders.length > 0}
+        <div class="menu-folders" role="group" aria-label={m.bookmark_save_folder()}>
           <button
             type="button"
             class="folder-pill"
-            class:active={bookmarksMenu.folder === folder.id}
+            class:active={bookmarksMenu.folder === null}
             onclick={() => {
-              bookmarksMenu.folder = bookmarksMenu.folder === folder.id ? null : folder.id;
+              bookmarksMenu.folder = null;
               bookmarksMenu.active = 0;
-            }}>{folder.title}</button
+            }}>{m.bookmarks_menu_all()}</button
           >
-        {/each}
-      </div>
-    {/if}
-    <div class="menu-list" bind:this={listElement}>
-      {#if links.length === 0}
-        <p class="menu-empty">
-          {addKeys ? m.bookmarks_menu_empty({ keys: addKeys }) : m.bookmarks_empty_help_menu()}
-        </p>
-      {:else if flat.length === 0}
-        <p class="menu-empty">{m.bookmarks_menu_no_matches()}</p>
-      {:else}
-        {#each groups as group (group.id ?? "__root__")}
-          <div class="menu-group">
-            <h4>{group.title}</h4>
-            {#each group.items as item (item.id)}
-              {@const index = indexOf(item)}
-              <div class="fav-row" class:active={index === bookmarksMenu.active}>
-                <button
-                  type="button"
-                  class="fav-open"
-                  data-index={index}
-                  title={item.url ?? item.title}
-                  onclick={(event) => open(item, event.ctrlKey || event.metaKey)}
-                  onauxclick={(event) => {
-                    if (event.button === 1) {
-                      event.preventDefault();
-                      open(item, true);
-                    }
-                  }}
-                >
-                  <FavIcon
-                    image={favicons.mark(item.icon, item.url)?.image ?? null}
-                    tone={favicons.mark(item.icon, item.url)?.tone}
-                    size={16}
-                    lit
-                    fallback={Globe02Icon}
-                  />
-                  <span class="fav-text">
-                    <span class="fav-title">{item.title}</span>
-                    <span class="fav-host">{hostOf(item.url ?? "")}</span>
-                  </span>
-                </button>
-                <span class="fav-actions">
-                  <IconButton
-                    icon={PencilEdit02Icon}
-                    label={m.bookmarks_menu_edit()}
-                    size={13}
-                    buttonSize={22}
-                    onclick={(event) => {
-                      event.stopPropagation();
-                      bookmarksMenu.edit(
-                        item,
-                        (event.currentTarget as HTMLElement).getBoundingClientRect(),
-                      );
-                    }}
-                  />
-                  <IconButton
-                    icon={Delete02Icon}
-                    label={m.bookmarks_menu_remove()}
-                    size={13}
-                    buttonSize={22}
-                    onclick={(event) => {
-                      event.stopPropagation();
-                      void bookmarksMenu.remove(item);
-                    }}
-                  />
-                </span>
-              </div>
-            {/each}
-          </div>
-        {/each}
+          {#each folders as folder (folder.id)}
+            <button
+              type="button"
+              class="folder-pill"
+              class:active={bookmarksMenu.folder === folder.id}
+              onclick={() => {
+                bookmarksMenu.folder = bookmarksMenu.folder === folder.id ? null : folder.id;
+                bookmarksMenu.active = 0;
+              }}>{folder.title}</button
+            >
+          {/each}
+        </div>
       {/if}
-    </div>
-    <div class="menu-foot">
-      <button type="button" class="manage-link" onclick={manage}>{m.bookmarks_menu_manage()}</button
-      >
+      <div class="menu-list" bind:this={listElement}>
+        {#if links.length === 0}
+          <p class="menu-empty">
+            {addKeys ? m.bookmarks_menu_empty({ keys: addKeys }) : m.bookmarks_empty_help_menu()}
+          </p>
+        {:else if flat.length === 0}
+          <p class="menu-empty">{m.bookmarks_menu_no_matches()}</p>
+        {:else}
+          {#each groups as group (group.id ?? "__root__")}
+            <div class="menu-group">
+              <h4>{group.title}</h4>
+              {#each group.items as item (item.id)}
+                {@const index = indexOf(item)}
+                <div class="fav-row" class:active={index === bookmarksMenu.active}>
+                  <button
+                    type="button"
+                    class="fav-open"
+                    data-index={index}
+                    title={item.url ?? item.title}
+                    onclick={(event) => open(item, event.ctrlKey || event.metaKey)}
+                    onauxclick={(event) => {
+                      if (event.button === 1) {
+                        event.preventDefault();
+                        open(item, true);
+                      }
+                    }}
+                  >
+                    <FavIcon
+                      image={favicons.mark(item.icon, item.url)?.image ?? null}
+                      tone={favicons.mark(item.icon, item.url)?.tone}
+                      size={16}
+                      lit
+                      fallback={Globe02Icon}
+                    />
+                    <span class="fav-text">
+                      <span class="fav-title">{item.title}</span>
+                      <span class="fav-host">{hostOf(item.url ?? "")}</span>
+                    </span>
+                  </button>
+                  <span class="fav-actions">
+                    <IconButton
+                      icon={PencilEdit02Icon}
+                      label={m.bookmarks_menu_edit()}
+                      size={13}
+                      buttonSize={22}
+                      onclick={(event) => {
+                        event.stopPropagation();
+                        bookmarksMenu.edit(
+                          item,
+                          (event.currentTarget as HTMLElement).getBoundingClientRect(),
+                        );
+                      }}
+                    />
+                    <IconButton
+                      icon={Delete02Icon}
+                      label={m.bookmarks_menu_remove()}
+                      size={13}
+                      buttonSize={22}
+                      onclick={(event) => {
+                        event.stopPropagation();
+                        void bookmarksMenu.remove(item);
+                      }}
+                    />
+                  </span>
+                </div>
+              {/each}
+            </div>
+          {/each}
+        {/if}
+      </div>
+      <div class="menu-foot">
+        <button type="button" class="manage-link" onclick={manage}
+          >{m.bookmarks_menu_manage()}</button
+        >
+      </div>
     </div>
   </div>
 {/if}
 
 <style>
+  /* It floats over the page, and the window is cut to it: solid and still at
+     its own size from the first frame, while what it holds comes in. The rest
+     is what .ui-menu would change once a menu loads its stylesheet. */
   .bookmarks-menu-panel {
     position: fixed;
     z-index: 60;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    min-width: 0;
     max-width: calc(100vw - 16px);
     padding: 10px;
+    animation: none;
+  }
+
+  .menu-content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    animation: menu-content-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  @keyframes menu-content-in {
+    from {
+      opacity: 0;
+      translate: 0 6px;
+    }
   }
 
   .menu-search {

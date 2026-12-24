@@ -4,6 +4,7 @@
   import { tabs } from "$domain/tabs";
   import { ConnectionsSession } from "$domain/connections";
   import Button from "$shared/ui/Button";
+  import Fold from "$shared/ui/Fold";
   import Icon from "$shared/ui/Icon";
   import SettingsGroup from "$shared/ui/SettingsGroup";
   import Plug01Icon from "@hugeicons/core-free-icons/Plug01Icon";
@@ -52,6 +53,8 @@
     );
   });
   let adding = $state(false);
+  // Opened again while still folding up, the form starts empty.
+  let opened = $state(0);
 
   async function add(draft: WorkServerDraftV1) {
     if (await session?.save(draft)) adding = false;
@@ -95,20 +98,25 @@
         {#if !adding}<Button
             size="compact"
             disabled={!session?.servers}
-            onclick={() => (adding = true)}>{m.connections_add()}</Button
+            onclick={() => {
+              opened += 1;
+              adding = true;
+            }}>{m.connections_add()}</Button
           >{/if}
       </div>
-      {#if adding}<ServerEditor
-          editing={null}
-          {taken}
-          saving={session?.busy === "save"}
-          onpreview={(draft) => session?.preview(draft) ?? Promise.resolve(null)}
-          onsave={(draft) => void add(draft)}
-          oncancel={() => {
-            void session?.cancelPreview();
-            adding = false;
-          }}
-        />{/if}
+      {#if adding}<Fold
+          >{#key opened}<ServerEditor
+              editing={null}
+              {taken}
+              saving={session?.busy === "save"}
+              onpreview={(draft) => session?.preview(draft) ?? Promise.resolve(null)}
+              onsave={(draft) => void add(draft)}
+              oncancel={() => {
+                void session?.cancelPreview();
+                adding = false;
+              }}
+            />{/key}</Fold
+        >{/if}
     </div>
   </SettingsGroup>
   {#if session?.failed === "save" || session?.failed?.startsWith("remove:")}<p

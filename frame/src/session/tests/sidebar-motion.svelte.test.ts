@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SidebarMotion, parseCubicBezier } from "../sidebar-motion.svelte";
+import { parseCubicBezier } from "$shared/lib/motion";
+import { SidebarMotion } from "../sidebar-motion.svelte";
 
 const CURVE = "cubic-bezier(0.25, 0.46, 0.45, 0.94)";
 

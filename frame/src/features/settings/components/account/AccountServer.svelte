@@ -4,6 +4,7 @@
   import * as m from "$shared/i18n/messages";
   import Button from "$shared/ui/Button";
   import Field from "$shared/ui/Field";
+  import Fold from "$shared/ui/Fold";
   import SettingsRow from "$shared/ui/SettingsRow";
   import { explainAccountFault } from "../../lib/account";
 
@@ -31,65 +32,73 @@
 
 <details class="advanced" open={account?.custom_server || undefined}>
   <summary><span>{m.account_server_group()}</span></summary>
-  <div class="card">
-    <SettingsRow
-      title={m.account_server_title()}
-      description={account?.custom_server ? host : m.account_server_default({ server: host })}
-    >
-      {#if account?.custom_server}<Button
-          size="compact"
-          variant="ghost"
-          pending={busy === "server"}
-          disabled={!!busy}
-          onclick={() => void save(null)}>{m.account_server_reset()}</Button
-        >{/if}
-      {#if !editing}<Button
-          size="compact"
-          disabled={!!busy}
-          onclick={() => {
-            address = account?.custom_server ? (account.server ?? "") : "";
-            editing = true;
-          }}>{m.account_server_change()}</Button
-        >{/if}
-    </SettingsRow>
-    {#if editing}<form
-        class="editor"
-        onsubmit={(event) => {
-          event.preventDefault();
-          void save(address.trim());
-        }}
+  <div class="content">
+    <div class="card">
+      <SettingsRow
+        title={m.account_server_title()}
+        description={account?.custom_server ? host : m.account_server_default({ server: host })}
       >
-        <Field
-          label={m.account_server_field()}
-          labelHidden
-          type="url"
-          placeholder="https://accounts.example.com"
-          autocomplete="off"
-          spellcheck="false"
-          bind:value={address}
-          onkeydown={(event) => {
-            if (event.key === "Escape" && !isComposing(event)) editing = false;
-          }}
-        />
-        <Button size="compact" variant="ghost" onclick={() => (editing = false)}
-          >{m.action_cancel()}</Button
-        >
-        <Button
-          size="compact"
-          variant="primary"
-          type="submit"
-          pending={busy === "server"}
-          disabled={!address.trim()}>{m.account_server_save()}</Button
-        >
-      </form>{/if}
-    {#if faultText}<p class="error" role="alert">{faultText}</p>{/if}
+        {#if account?.custom_server}<Button
+            size="compact"
+            variant="ghost"
+            pending={busy === "server"}
+            disabled={!!busy}
+            onclick={() => void save(null)}>{m.account_server_reset()}</Button
+          >{/if}
+        {#if !editing}<Button
+            size="compact"
+            disabled={!!busy}
+            onclick={() => {
+              address = account?.custom_server ? (account.server ?? "") : "";
+              editing = true;
+            }}>{m.account_server_change()}</Button
+          >{/if}
+      </SettingsRow>
+      {#if editing}<Fold
+          ><form
+            class="editor"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void save(address.trim());
+            }}
+          >
+            <Field
+              label={m.account_server_field()}
+              labelHidden
+              type="url"
+              placeholder="https://accounts.example.com"
+              autocomplete="off"
+              spellcheck="false"
+              bind:value={address}
+              onkeydown={(event) => {
+                if (event.key === "Escape" && !isComposing(event)) editing = false;
+              }}
+            />
+            <Button size="compact" variant="ghost" onclick={() => (editing = false)}
+              >{m.action_cancel()}</Button
+            >
+            <Button
+              size="compact"
+              variant="primary"
+              type="submit"
+              pending={busy === "server"}
+              disabled={!address.trim()}>{m.account_server_save()}</Button
+            >
+          </form></Fold
+        >{/if}
+      {#if faultText}<p class="error" role="alert">{faultText}</p>{/if}
+    </div>
+    <p class="hint">{m.account_server_note()}</p>
   </div>
-  <p class="hint">{m.account_server_note()}</p>
 </details>
 
 <style>
+  /* It unfolds as DownloadTrouble's "Detail" does. The pace sits on the element,
+     which takes nothing from it itself, because the reduced-motion switch does
+     not reach ::details-content. */
   .advanced {
     margin-block: 8px 34px;
+    transition: none var(--motion-fast) var(--ease-exit);
   }
 
   /* At the foot of the sign-in scene, in the sheet's column. */
@@ -130,6 +139,27 @@
 
   summary:hover {
     color: var(--color-text);
+  }
+
+  .advanced[open] {
+    transition: none var(--motion-base) var(--ease-emphasized);
+  }
+
+  .advanced::details-content {
+    display: grid;
+    grid-template: 0fr / minmax(0, 1fr);
+    transition: inherit;
+    transition-property: grid-template-rows, content-visibility;
+    transition-behavior: allow-discrete;
+  }
+
+  .advanced[open]::details-content {
+    grid-template-rows: 1fr;
+  }
+
+  .content {
+    overflow-y: clip;
+    min-block-size: 0;
   }
 
   .card {

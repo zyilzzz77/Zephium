@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { ClipboardFrom, ClipboardItem, ClipboardKind } from "$shared/ipc/bindings";
   import * as m from "$shared/i18n/messages";
+  import { ListMotion } from "$shared/lib/list-motion";
   import Button from "$shared/ui/Button";
   import SearchField from "$shared/ui/SearchField";
   import SegmentedControl from "$shared/ui/SegmentedControl";
@@ -16,7 +18,7 @@
   }: { onpaste?: (id: string) => void; search?: HTMLInputElement } = $props();
 
   const history = createHistory();
-  let previewed = $state<ClipboardItem | null>(null);
+  let previewed = $state.raw<{ item: ClipboardItem; from: HTMLElement | undefined } | null>(null);
   let now = $state(Date.now());
   let list = $state<HTMLElement>();
 
@@ -28,10 +30,33 @@
     return () => clearInterval(timer);
   });
 
+  // An entry that goes lets the others close up. A search, a filter, a longer
+  // list and a new copy only change what is there.
+  const motion = new ListMotion();
+  let shape = $derived(
+    history
+      .items()
+      .map((item) => item.id)
+      .join(),
+  );
+  $effect.pre(() => {
+    void shape;
+    untrack(() => {
+      if (history.edited()) motion.capture(list);
+    });
+  });
+  $effect(() => {
+    void shape;
+    untrack(() => motion.play(list));
+  });
+
   function walk(event: KeyboardEvent) {
     const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
     if (step === 0 || event.isComposing) return;
-    const entries = [...(list?.querySelectorAll<HTMLElement>("[data-entry]") ?? [])];
+    // An entry still fading after it was deleted has no key.
+    const entries = [
+      ...(list?.querySelectorAll<HTMLElement>("[data-motion-key] > [data-entry]") ?? []),
+    ];
     if (entries.length === 0) return;
     const at = entries.indexOf(document.activeElement as HTMLElement);
     // Only from the search field or an entry: elsewhere the arrows are the
@@ -99,7 +124,12 @@
   {:else}
     <ul bind:this={list} aria-label={m.clipboard_title()}>
       {#each history.items() as item (item.id)}
-        <ClipboardRow {item} {now} {onpaste} onpreview={(chosen) => (previewed = chosen)} />
+        <ClipboardRow
+          {item}
+          {now}
+          {onpaste}
+          onpreview={(item, from) => (previewed = { item, from })}
+        />
       {/each}
     </ul>
     {#if history.more()}<div class="more">
@@ -109,7 +139,11 @@
       </div>{/if}
   {/if}
 </div>
-{#if previewed}<ClipboardPreview item={previewed} onclose={() => (previewed = null)} />{/if}
+{#if previewed}<ClipboardPreview
+    {...previewed}
+    still={onpaste !== undefined}
+    onclose={() => (previewed = null)}
+  />{/if}
 
 <style>
   .history {
@@ -138,6 +172,11 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  /* In the panel a fading entry must not hold the scroll range open. */
+  .quick ul {
+    overflow: clip;
   }
 
   .note {

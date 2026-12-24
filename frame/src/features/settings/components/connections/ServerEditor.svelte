@@ -299,14 +299,6 @@
     display: grid;
     gap: 12px;
     margin: 14px 0 4px 44px;
-    animation: editor-in var(--motion-base) var(--ease-out);
-  }
-
-  @keyframes editor-in {
-    from {
-      opacity: 0;
-      translate: 0 -4px;
-    }
   }
 
   .presets {
@@ -423,11 +415,5 @@
     display: flex;
     justify-content: flex-end;
     gap: 6px;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .editor {
-      animation: none;
-    }
   }
 </style>

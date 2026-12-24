@@ -132,3 +132,35 @@ test("reduced motion changes the list and animates nothing", async () => {
   expect(container.querySelector("[aria-hidden='true']")).toBeNull();
   for (const element of container.children) expect(element.getAnimations()).toHaveLength(0);
 });
+
+test("grouped lists move as one, and a group that empties takes its heading along", async () => {
+  const one = list(["a", "b"]);
+  const two = list(["c"]);
+  const heading = item("two");
+  two.before(heading);
+  const motion = new ListMotion({ deep: true });
+  motion.capture(root);
+  // One goes and the last below changes list, as the same thing in a new place.
+  byKey(one, "a").remove();
+  const moved = item("c");
+  one.append(moved);
+  two.remove();
+  heading.remove();
+  motion.play(root);
+  await microtask();
+  expect(byKey(one, "b").getAnimations()).toHaveLength(1);
+  expect(moved.getAnimations()).toHaveLength(1);
+  expect(root.querySelectorAll(":scope > [aria-hidden='true']")).toHaveLength(2);
+  expect(heading.isConnected).toBe(true);
+});
+
+test("a list as tall as its page moves only what the window shows", () => {
+  const container = list(Array.from({ length: 200 }, (_, at) => `row-${at}`));
+  container.style.display = "grid";
+  const motion = new ListMotion();
+  motion.capture(container);
+  byKey(container, "row-0").remove();
+  motion.play(container);
+  expect(byKey(container, "row-1").getAnimations()).toHaveLength(1);
+  expect(byKey(container, "row-199").getAnimations()).toHaveLength(0);
+});

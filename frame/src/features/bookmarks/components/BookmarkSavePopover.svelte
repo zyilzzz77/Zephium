@@ -106,10 +106,11 @@
       ? m.bookmark_save_title_edit()
       : m.bookmark_save_title_add()}
     data-airspace-key="bookmarks-save"
+    data-menu-material="opaque"
     style:left={position.left}
     style:top={position.top}
     style:width={position.width}
-    use:airspaceCut={{ key: "bookmarks-save", active: bookmarkSave.open }}
+    use:airspaceCut={{ key: "bookmarks-save", active: bookmarkSave.open, radius: 22 }}
   >
     <form class="save-form" onsubmit={submit}>
       <h3>
@@ -187,11 +188,20 @@
 {/if}
 
 <style>
+  /* It floats over the page, and the window is cut to it: solid and still at
+     its own size from the first frame, while what it holds comes in. Shared
+     with every menu, .ui-menu gains a layout and a mount animation once the
+     first of them loads its stylesheet; all of it is settled here instead. */
   .bookmark-save-popover {
     position: fixed;
     z-index: 60;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
     max-width: calc(100vw - 16px);
+    max-height: none;
     padding: 12px;
+    animation: none;
   }
 
   .save-form {
@@ -199,6 +209,14 @@
     flex-direction: column;
     gap: 9px;
     min-width: 0;
+    animation: save-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  @keyframes save-in {
+    from {
+      opacity: 0;
+      translate: 0 6px;
+    }
   }
 
   h3 {

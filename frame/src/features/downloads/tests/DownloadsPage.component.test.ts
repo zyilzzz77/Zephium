@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { PrismJobView, PrismSettings } from "$shared/ipc/bindings";
@@ -312,4 +312,123 @@ test("the browser's own list stays out of the way until it holds something", asy
   native.list.mockResolvedValue(null);
   await prism.load();
   await expect.element(page.getByRole("region", { name: "Browser downloads" })).toBeVisible();
+});
+
+/** What a script sets moving from now on; the list's own motion is all of it. */
+function moves() {
+  const seen: Element[] = [];
+  const animate = Element.prototype.animate;
+  vi.spyOn(Element.prototype, "animate").mockImplementation(function (this: Element, ...args) {
+    seen.push(this);
+    return animate.apply(this, args);
+  });
+  onTestFinished(() => void vi.mocked(Element.prototype.animate).mockRestore());
+  return seen;
+}
+const rowOf = (screen: { container: Element }, id: string) =>
+  screen.container.querySelector(`[data-group] [data-motion-key="${id}"]`)!;
+
+test("deleting the last of a group takes its heading, and the groups below close up", async () => {
+  await page.viewport(1200, 800);
+  const screen = await render(PrismDownloads, { profile: PROFILE });
+  await expect.element(page.getByText("old.pdf")).toBeVisible();
+  const [above, heading, below] = ["run", "earlier", "old"].map((id) => rowOf(screen, id));
+  const [goneHeading, gone] = [rowOf(screen, "today"), rowOf(screen, "song")];
+  const from = box(heading!).top;
+  const seen = moves();
+  await userEvent.click(
+    page.getByRole("button", { name: "Remove The 1975 - About You from the list" }),
+  );
+  await expect.poll(() => seen.length).toBeGreaterThan(0);
+  expect(new Set(seen)).toEqual(new Set([heading, below, goneHeading, gone]));
+  expect(seen).not.toContain(above);
+  // What fades is a picture of the row: out of reach, and in no group.
+  expect(gone!.closest("[inert][aria-hidden='true']")).toBe(gone);
+  expect(gone!.closest("[data-group]")).toBeNull();
+  await expect.poll(() => gone!.isConnected || goneHeading!.isConnected).toBe(false);
+  await expect.poll(() => heading!.getAnimations().length).toBe(0);
+  expect(box(heading!).top).toBeLessThan(from - 40);
+});
+
+test("a finished download slides to its new group", async () => {
+  await page.viewport(1200, 800);
+  const screen = await render(PrismDownloads, { profile: PROFILE });
+  await expect.element(page.getByText("Active (1)")).toBeVisible();
+  const seen = moves();
+  native.listeners.get("job")?.({ payload: { job: { ...mixed[0]!, status: "completed" } } });
+  await expect.element(page.getByText("Active (1)")).not.toBeInTheDocument();
+  const moved = rowOf(screen, "run");
+  expect(moved.closest("[data-group]")!.getAttribute("data-group")).toBe("today");
+  expect(seen).toContain(moved);
+});
+
+test("loading, progress, a search, a filter and a new download move nothing", async () => {
+  await page.viewport(1200, 800);
+  native.list.mockResolvedValueOnce(listed([]));
+  await prism.load();
+  const seen = moves();
+  const screen = await render(PrismDownloads, { profile: PROFILE });
+  await expect.element(page.getByText("old.pdf")).toBeVisible();
+
+  const measured: Element[] = [];
+  const measure = Element.prototype.getBoundingClientRect;
+  const spy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element,
+  ) {
+    if (this.matches("[data-motion-key]")) measured.push(this);
+    return measure.call(this);
+  });
+  onTestFinished(() => spy.mockRestore());
+  for (const done of [2.1, 2.5, 3.1]) {
+    native.listeners.get("job")?.({
+      payload: { job: { ...mixed[0]!, bytes_done: done * 1024 ** 3 } },
+    });
+    await expect.element(page.getByText(`${done} GB / 3.8 GB`)).toBeVisible();
+  }
+  expect(measured).toEqual([]);
+  spy.mockRestore();
+
+  const rows = () => screen.container.querySelectorAll("[data-group] li").length;
+  const search = page.getByRole("searchbox", { name: "Search downloads" });
+  await userEvent.fill(search, "old");
+  await expect.poll(rows).toBe(1);
+  await userEvent.fill(search, "");
+  await expect.poll(rows).toBe(4);
+  await userEvent.click(page.getByRole("radio", { name: "Files 3" }));
+  await expect.poll(rows).toBe(3);
+  await userEvent.click(page.getByRole("radio", { name: "All 4" }));
+  await expect.poll(rows).toBe(4);
+  native.listeners.get("job")?.({ payload: { job: job({ id: "new", file_name: "new.zip" }) } });
+  await expect.poll(rows).toBe(5);
+  expect(seen).toEqual([]);
+});
+
+test("another Space's shorter list is simply there", async () => {
+  await page.viewport(1200, 800);
+  const day = ["one", "two", "three"].map((id) => job({ id, file_name: `${id}.zip` }));
+  native.list.mockResolvedValue(listed(day));
+  await prism.load();
+  // Mounted anew for the Space, over the jobs of the one before until it answers.
+  native.list.mockResolvedValue({
+    ...listed([job({ id: "other", file_name: "other.zip", storage_profile: "other" })]),
+    space_id: "01J000000000000000000000S2",
+    storage_profile: "other",
+  });
+  const seen = moves();
+  const screen = await render(PrismDownloads, { profile: "other" });
+  await expect.element(page.getByText("other.zip")).toBeVisible();
+  await expect.element(page.getByText("one.zip")).not.toBeInTheDocument();
+  expect(seen).toEqual([]);
+  expect(screen.container.querySelector("li[inert]")).toBeNull();
+});
+
+test("reduced motion deletes a row and moves nothing", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  onTestFinished(() => void delete document.documentElement.dataset.reduceMotion);
+  await render(PrismDownloads, { profile: PROFILE });
+  await expect.element(page.getByText("held.zip")).toBeVisible();
+  const seen = moves();
+  await userEvent.click(page.getByRole("button", { name: "Remove held.zip from the list" }));
+  await expect.element(page.getByText("held.zip")).not.toBeInTheDocument();
+  expect(seen).toEqual([]);
 });

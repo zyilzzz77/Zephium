@@ -25,9 +25,12 @@ export function createHistory() {
   let locked = $state(false);
   let shown = $state(PAGE);
   let request = 0;
+  let answered = "";
+  let edited = false;
 
   async function load() {
     const mine = ++request;
+    const asked = `${kind} ${from} ${shown} ${query}`;
     // A longer list is read in pages, so what is shown stays in place.
     const found: ClipboardItem[] = [];
     for (;;) {
@@ -40,6 +43,11 @@ export function createHistory() {
       if (page === null) return;
       found.push(...page.items);
       if (page.items.length === PAGE && found.length < shown) continue;
+      // A copy always comes first, new or not, and in a full history the oldest
+      // makes room for it: the count tells nothing, only what is first now.
+      const next = items.find((old) => found.some((item) => item.id === old.id));
+      edited = asked === answered && next?.id === found[0]?.id;
+      answered = asked;
       items = found;
       matching = page.matching;
       locked = page.locked;
@@ -100,6 +108,9 @@ export function createHistory() {
     /** Whether the entries belong to another Windows account. */
     locked: () => locked,
     more: () => items.length < matching,
+    /** Whether the entries last changed by some going: the question is the one
+     *  before, and nothing was copied. Not reactive. */
+    edited: () => edited,
     showMore() {
       shown += PAGE;
     },

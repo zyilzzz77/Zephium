@@ -3,6 +3,7 @@ import { flushSync } from "svelte";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
+import { duration } from "$shared/lib/motion";
 import "$styles/global.css";
 import DownloadStatus from "../components/DownloadStatus.svelte";
 
@@ -164,6 +165,35 @@ test("a finished card stays while its action has focus", async () => {
     flushSync();
     await vi.advanceTimersByTimeAsync(4200);
     expect(screen.container.querySelector(".download-card")).toBeNull();
+    await screen.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a dismissed card is gone exactly when its exit has played", async () => {
+  await moveOffCards();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    serving({ ...entry, revision: "00000002", state: "cancelled" }, () => null);
+    const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    screen.container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click();
+    flushSync();
+    const card = screen.container.querySelector<HTMLElement>(".download-card.leaving")!;
+    const exit = duration("fast");
+    const { transitionDuration } = getComputedStyle(card);
+    expect(transitionDuration.split(", ").map((value) => Number.parseFloat(value) * 1000)).toEqual([
+      exit,
+      exit,
+    ]);
+    await vi.advanceTimersByTimeAsync(exit - 1);
+    flushSync();
+    expect(card.isConnected).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    flushSync();
+    expect(card.isConnected).toBe(false);
     await screen.unmount();
   } finally {
     vi.useRealTimers();

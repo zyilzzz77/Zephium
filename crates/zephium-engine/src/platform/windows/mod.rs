@@ -96,7 +96,7 @@ pub(crate) use stage::effective_scale;
 #[cfg(test)]
 pub(crate) use stage::scale_of as stage_scale;
 pub use stage::{
-    chrome_text_scale, forget_window_caption_offset, set_chrome_text_scale, set_reduce_motion,
+    chrome_text_scale, forget_window_caption_offset, set_chrome_text_scale,
     set_window_caption_offset, IndicatorCut,
 };
 #[cfg(feature = "agentic-browser")]

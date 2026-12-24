@@ -7,6 +7,7 @@
   import ProviderMark from "$shared/ui/ProviderMark";
   import Button from "$shared/ui/Button";
   import Field from "$shared/ui/Field";
+  import Fold from "$shared/ui/Fold";
   import Icon from "$shared/ui/Icon";
   import Menu from "$shared/ui/Menu";
   import MoreHorizontalIcon from "@hugeicons/core-free-icons/MoreHorizontalIcon";
@@ -239,71 +240,78 @@
         }}>{m.ai_get_key({ provider: name })}</a
       >
     </p>{/if}
-  {#if custom && !configured && !editing && local.length}<div class="local">
-      {#each local as server (server.kind)}<Button
-          size="compact"
-          disabled={!!session.busy}
-          onclick={() => void useLocal(server)}
-          >{server.kind === "ollama" ? m.ai_local_use_ollama() : m.ai_local_use_lm_studio()}</Button
-        >{/each}
-    </div>{/if}
-  {#if custom && ollama && !editing}<p class="message">{m.ai_local_ollama_context()}</p>{/if}
+  {#if custom && !configured && !editing && local.length}<Fold
+      ><div class="local">
+        {#each local as server (server.kind)}<Button
+            size="compact"
+            disabled={!!session.busy}
+            onclick={() => void useLocal(server)}
+            >{server.kind === "ollama"
+              ? m.ai_local_use_ollama()
+              : m.ai_local_use_lm_studio()}</Button
+          >{/each}
+      </div></Fold
+    >{/if}
+  {#if custom && ollama && !editing}<Fold><p class="message">{m.ai_local_ollama_context()}</p></Fold
+    >{/if}
   {#if providerFault && !message}<p class="message" role="status">{explain(providerFault)}</p>{/if}
   {#if editing}
-    <form
-      class="editor"
-      bind:this={input}
-      onsubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
-      {#if custom}<Field
-          label={m.ai_endpoint_field()}
-          placeholder="http://localhost:11434/v1"
-          type="url"
+    <Fold
+      ><form
+        class="editor"
+        bind:this={input}
+        onsubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        {#if custom}<Field
+            label={m.ai_endpoint_field()}
+            placeholder="http://localhost:11434/v1"
+            type="url"
+            autocomplete="off"
+            spellcheck="false"
+            value={address}
+            oninput={(event) => {
+              address = event.currentTarget.value;
+              secret = "";
+            }}
+            onkeydown={escape}
+          />{/if}
+        {#if custom}<div class="presets" role="group" aria-label={m.connections_presets()}>
+            {#each compatiblePresets as preset (preset.base)}<button
+                type="button"
+                class="preset"
+                aria-pressed={address.trim() === preset.base}
+                title={preset.models.join(", ")}
+                onclick={() => {
+                  address = preset.base;
+                  secret = "";
+                }}>{preset.label}</button
+              >{/each}
+          </div>{/if}
+        <Field
+          label={custom ? m.ai_endpoint_key() : m.ai_key_field({ provider: name })}
+          labelHidden={!custom}
+          placeholder={custom ? "" : m.ai_key_field({ provider: name })}
+          type="password"
           autocomplete="off"
           spellcheck="false"
-          value={address}
-          oninput={(event) => {
-            address = event.currentTarget.value;
-            secret = "";
-          }}
+          bind:value={secret}
           onkeydown={escape}
-        />{/if}
-      {#if custom}<div class="presets" role="group" aria-label={m.connections_presets()}>
-          {#each compatiblePresets as preset (preset.base)}<button
-              type="button"
-              class="preset"
-              aria-pressed={address.trim() === preset.base}
-              title={preset.models.join(", ")}
-              onclick={() => {
-                address = preset.base;
-                secret = "";
-              }}>{preset.label}</button
-            >{/each}
-        </div>{/if}
-      <Field
-        label={custom ? m.ai_endpoint_key() : m.ai_key_field({ provider: name })}
-        labelHidden={!custom}
-        placeholder={custom ? "" : m.ai_key_field({ provider: name })}
-        type="password"
-        autocomplete="off"
-        spellcheck="false"
-        bind:value={secret}
-        onkeydown={escape}
-      />
-      <div class="buttons">
-        <Button size="compact" variant="ghost" onclick={cancel}>{m.ai_key_cancel()}</Button>
-        <Button
-          size="compact"
-          variant="primary"
-          type="submit"
-          pending={saving}
-          disabled={custom ? !address.trim() : !secret.trim()}>{m.ai_key_save()}</Button
-        >
-      </div>
-    </form>
+        />
+        <div class="buttons">
+          <Button size="compact" variant="ghost" onclick={cancel}>{m.ai_key_cancel()}</Button>
+          <Button
+            size="compact"
+            variant="primary"
+            type="submit"
+            pending={saving}
+            disabled={custom ? !address.trim() : !secret.trim()}>{m.ai_key_save()}</Button
+          >
+        </div>
+      </form></Fold
+    >
   {/if}
   {#if message}<p
       class="message"
@@ -439,14 +447,6 @@
     display: grid;
     gap: 10px;
     margin: 12px 0 2px 44px;
-    animation: editor-in var(--motion-base) var(--ease-out);
-  }
-
-  @keyframes editor-in {
-    from {
-      opacity: 0;
-      translate: 0 -4px;
-    }
   }
 
   .presets {
@@ -494,11 +494,5 @@
 
   .message[data-tone="error"] {
     color: var(--color-danger);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .editor {
-      animation: none;
-    }
   }
 </style>

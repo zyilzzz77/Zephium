@@ -1,3 +1,4 @@
+import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { userEvent } from "vitest/browser";
@@ -111,4 +112,67 @@ test("a rejected keyword edit restores the saved keyword without a validation er
   await userEvent.fill(keyword, "video");
   await userEvent.keyboard("{Enter}");
   await expect.poll(() => preferences.searchShortcuts()[0]?.keywords).toEqual(["video"]);
+});
+
+/** YouTube as given and Maps, which is off. */
+async function withMapsOff(youtube = true) {
+  await preferences.init();
+  const [first] = preferences.searchShortcuts();
+  await preferences.set(
+    "search.shortcuts",
+    JSON.stringify([
+      { ...first, enabled: youtube },
+      { ...first, id: "maps", name: "Maps", keywords: ["map"], enabled: false },
+    ]),
+  );
+}
+
+test("the places that are off unfold under the ones in use, and leave when folded up", async () => {
+  await withMapsOff();
+  const screen = await render(SearchShortcuts);
+  await screen.getByRole("button", { name: "1 more" }).click();
+  const maps = screen.getByRole("switch", { name: "Enable Maps" });
+  await expect.element(maps).toBeVisible();
+  await expect.element(screen.getByRole("list", { name: "1 more" })).toBeVisible();
+  await screen.getByRole("button", { name: "Show fewer" }).click();
+  await expect.element(maps).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("switch", { name: "Enable YouTube" })).toBeVisible();
+});
+
+test("the last place that was off moves up without the card jumping", async () => {
+  await withMapsOff();
+  const screen = await render(SearchShortcuts);
+  await screen.getByRole("button", { name: "1 more" }).click();
+  await expect.element(screen.getByRole("list", { name: "1 more" })).toBeVisible();
+  await expect.poll(() => screen.container.getAnimations({ subtree: true }).length).toBe(0);
+  const seen = () => ({
+    height: screen.container.getBoundingClientRect().height,
+    rows: screen.container.querySelectorAll(".shortcut").length,
+  });
+  const before = seen();
+  expect(before.rows).toBe(2);
+
+  const maps = screen.getByRole("switch", { name: "Enable Maps" }).element();
+  if (!(maps instanceof HTMLElement)) throw new Error("no switch");
+  maps.click();
+  for (let frame = 0; frame < 5; frame += 1) {
+    await new Promise(requestAnimationFrame);
+    expect(seen()).toEqual(before);
+  }
+  await expect.poll(() => preferences.searchShortcuts()[1]?.enabled).toBe(true);
+  await expect.element(screen.getByRole("list", { name: "more" })).not.toBeInTheDocument();
+});
+
+test.each([
+  { youtube: true, more: "1 more", line: '""' },
+  { youtube: false, more: "2 more", line: "none" },
+])("$more: a line parts them only from places above", async ({ youtube, more, line }) => {
+  await withMapsOff(youtube);
+  const screen = await render(SearchShortcuts);
+  await screen.getByRole("button", { name: more }).click();
+  const list = screen.getByRole("list", { name: more });
+  await expect.element(list).toBeVisible();
+  const first = list.element().firstElementChild;
+  if (!first) throw new Error("no row");
+  expect(getComputedStyle(first, "::before").content).toBe(line);
 });

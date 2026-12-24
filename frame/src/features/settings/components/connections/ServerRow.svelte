@@ -2,6 +2,7 @@
   import type { WorkServerDraftV1, WorkServerRowV1 } from "$shared/ipc/bindings";
   import { type ConnectionsSession, serverKey, serviceMark } from "$domain/connections";
   import Button from "$shared/ui/Button";
+  import Fold from "$shared/ui/Fold";
   import Icon from "$shared/ui/Icon";
   import Menu from "$shared/ui/Menu";
   import MoreHorizontalIcon from "@hugeicons/core-free-icons/MoreHorizontalIcon";
@@ -27,6 +28,8 @@
   const checking = $derived(session.busy === `check:${id}`);
   const signing = $derived(session.busy === `sign-in:${id}`);
   let editing = $state(false);
+  // Opened again while still folding up, it starts from the saved row.
+  let opened = $state(0);
 
   const oauth = $derived(server.transport.kind === "http" && server.transport.auth === "oauth");
   const needsSignIn = $derived(
@@ -125,8 +128,10 @@
             { kind: "item", id: "remove", label: m.connections_remove(), danger: true },
           ]}
           onselect={(choice) => {
-            if (choice === "edit") editing = true;
-            else if (choice === "enable") void session.enable(row, !server.enabled);
+            if (choice === "edit") {
+              opened += 1;
+              editing = true;
+            } else if (choice === "enable") void session.enable(row, !server.enabled);
             else void session.remove(id);
           }}
         >
@@ -136,17 +141,19 @@
     {/if}
   </div>
   {#if editing}
-    <ServerEditor
-      editing={row}
-      {taken}
-      saving={session.busy === "save"}
-      onpreview={(draft) => session.preview(draft)}
-      onsave={(draft) => void save(draft)}
-      oncancel={() => {
-        void session.cancelPreview();
-        editing = false;
-      }}
-    />
+    <Fold
+      >{#key opened}<ServerEditor
+          editing={row}
+          {taken}
+          saving={session.busy === "save"}
+          onpreview={(draft) => session.preview(draft)}
+          onsave={(draft) => void save(draft)}
+          oncancel={() => {
+            void session.cancelPreview();
+            editing = false;
+          }}
+        />{/key}</Fold
+    >
   {/if}
 </div>
 

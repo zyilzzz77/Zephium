@@ -1,4 +1,5 @@
-//! Carries the smooth-scroll and Reduce motion preferences to page views.
+//! Carries the smooth-scroll and Reduce motion preferences to page views, and
+//! Reduce motion to the Windows stage that moves them.
 use zephium_core::preferences;
 use zephium_engine::SmoothScroll;
 
@@ -52,6 +53,15 @@ mod tests {
         let calm = with(base, REDUCE_MOTION, Some("true")).unwrap();
         assert!(calm.reduce_motion && calm.enabled);
         assert_eq!(with(base, "ui.material", Some("true")), None);
+    }
+
+    #[test]
+    fn what_was_saved_is_in_force_from_launch() {
+        load(|key| (key == REDUCE_MOTION).then(|| "true".to_owned()));
+        let launched = zephium_engine::smooth_scroll();
+        load(|_| None);
+        assert!(launched.reduce_motion);
+        assert_eq!(zephium_engine::smooth_scroll(), SmoothScroll::DEFAULT);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { MediaProbeView, PrismJobView, PrismSettings } from "$shared/ipc/bindings";
@@ -23,13 +23,14 @@ const native = vi.hoisted(() => ({
   quick: vi.fn(),
   save: vi.fn(),
   thumbnail: vi.fn(),
+  cuts: vi.fn(async (_key: string, _cuts: unknown[]) => true),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     prismPickerTab: () => Promise.resolve(true),
-    airspaceCuts: () => Promise.resolve(null as never),
+    airspaceCuts: native.cuts,
     prismToolsStatus: native.tools,
     prismToolsInstallOrUpdate: native.install,
     prismMediaProbe: native.probe,
@@ -726,4 +727,91 @@ test("the picker explains a refused video the same way", async () => {
   await expect.element(page.getByText(REFUSED)).not.toBeVisible();
   await page.getByRole("button", { name: "Open download settings" }).click();
   expect(onsettings).toHaveBeenCalledOnce();
+});
+
+/** What starts to animate from now on, in the order it does. */
+function entrances() {
+  const seen: Element[] = [];
+  const note = (event: Event) => seen.push(event.target as Element);
+  document.addEventListener("animationstart", note);
+  onTestFinished(() => document.removeEventListener("animationstart", note));
+  return seen;
+}
+
+/** The window is cut to the plate and cannot blend: it is whole from its first
+ *  frame, and every cut asked for is the box and the corners it has at rest. */
+function expectStill(plate: Element, key: string) {
+  const style = getComputedStyle(plate);
+  expect(plate.getAnimations()).toEqual([]);
+  expect([style.animationName, style.opacity, style.scale, style.translate]).toEqual([
+    "none",
+    "1",
+    "none",
+    "none",
+  ]);
+  const { x, y, width, height } = plate.getBoundingClientRect();
+  const cuts = native.cuts.mock.calls
+    .filter(([name, cut]) => name === key && cut.length > 0)
+    .map(([, cut]) => cut);
+  expect(cuts.length).toBeGreaterThan(0);
+  const radius = Number.parseFloat(style.borderTopLeftRadius);
+  for (const cut of cuts) expect(cut).toEqual([{ x, y, width, height, radius }]);
+}
+
+test("the picker stands still while its parts arrive, and they arrive once", async () => {
+  let answer = (_: unknown) => {};
+  native.probe.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await prism.load();
+  render(QualityPicker);
+  const seen = entrances();
+  prism.openPicker(media, null);
+  const dialog = page.getByRole("dialog", { name: "Download video" });
+  await expect.element(dialog).toBeVisible();
+  const plate = dialog.element();
+  const parts = [...plate.children];
+  const entered = () => seen.filter((node) => node === plate || node.parentElement === plate);
+  await vi.waitFor(() => expect(entered()).toEqual(parts));
+
+  // The height of the card follows what was read; its parts do not come again.
+  answer({ kind: "found", probe });
+  await expect.element(page.getByText(/^~\d/).first()).toBeVisible();
+  await userEvent.click(page.getByRole("radio", { name: "Audio" }));
+  await expect.element(page.getByRole("radio", { name: "MP3, 320 kbps" })).toBeChecked();
+  expect([...plate.children]).toEqual(parts);
+  expect(entered()).toEqual(parts);
+  prism.closePicker();
+  // Gone at once: nothing of it may stay over the page.
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(native.cuts).toHaveBeenLastCalledWith("prism-picker", []);
+});
+
+test("the picker is cut to its own corners", async () => {
+  await prism.load();
+  render(QualityPicker);
+  prism.openPicker(media, null);
+  await expect.element(page.getByText(/^~\d/).first()).toBeVisible();
+  const plate = page.getByRole("dialog", { name: "Download video" }).element();
+  native.cuts.mockClear();
+  // A cut is only sent when it changes.
+  (plate as HTMLElement).style.width = "300px";
+  await vi.waitFor(() => expectStill(plate, "prism-picker"));
+});
+
+test("a notice is cut to its own corners, and so is the one that takes its place", async () => {
+  render(PrismChrome, { onopen: () => {} });
+  const say = (name: string) =>
+    native.listeners.get("notice")?.({
+      payload: { kind: "file_taken_over", site: null, title: name, job_id: name },
+    });
+  for (const name of ["first.zip", "a-second-and-longer-name.zip"]) {
+    native.cuts.mockClear();
+    say(name);
+    await expect.element(page.getByText(name)).toBeVisible();
+    await vi.waitFor(() => expectStill(document.querySelector(".ui-toast")!, "prism-toast"));
+    expect(native.cuts.mock.lastCall?.[1]).toHaveLength(1);
+  }
+  native.cuts.mockClear();
+  prism.dismissNotice();
+  await vi.waitFor(() => expect(native.cuts).toHaveBeenLastCalledWith("prism-toast", []));
+  expect(document.querySelector(".ui-toast")).toBeNull();
 });

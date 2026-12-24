@@ -230,49 +230,52 @@
     role="dialog"
     aria-label={folderOpen.title}
     data-airspace-key="bookmarks-folder"
+    data-menu-material="opaque"
     style:left={folderPosition.left}
     style:top={folderPosition.top}
     style:width={folderPosition.width}
     style:max-height={folderPosition.maxHeight}
-    use:airspaceCut={{ key: "bookmarks-folder", active: folderOpen !== null }}
+    use:airspaceCut={{ key: "bookmarks-folder", active: folderOpen !== null, radius: 22 }}
   >
-    <h4>{folderOpen.title}</h4>
-    <div class="folder-list">
-      {#if folderLinks.length === 0}
-        <p class="folder-empty">{m.bookmarks_folder_empty()}</p>
-      {:else}
-        {#each folderLinks as item (item.id)}
-          <button
-            type="button"
-            class="folder-row"
-            title={item.url ?? item.title}
-            onclick={(event) => {
-              open(item, event.ctrlKey || event.metaKey);
-              closeFolder();
-            }}
-            onauxclick={(event) => {
-              if (event.button === 1) {
-                event.preventDefault();
-                open(item, true);
+    <div class="folder-content">
+      <h4>{folderOpen.title}</h4>
+      <div class="folder-list">
+        {#if folderLinks.length === 0}
+          <p class="folder-empty">{m.bookmarks_folder_empty()}</p>
+        {:else}
+          {#each folderLinks as item (item.id)}
+            <button
+              type="button"
+              class="folder-row"
+              title={item.url ?? item.title}
+              onclick={(event) => {
+                open(item, event.ctrlKey || event.metaKey);
                 closeFolder();
-              }
-            }}
-            oncontextmenu={(event) => openLinkMenu(event, item)}
-          >
-            <FavIcon
-              image={favicons.mark(item.icon, item.url)?.image ?? null}
-              tone={favicons.mark(item.icon, item.url)?.tone}
-              size={15}
-              lit
-              fallback={Globe02Icon}
-            />
-            <span class="folder-row-text">
-              <span class="folder-row-title">{item.title}</span>
-              <span class="folder-row-host">{hostOf(item.url ?? "")}</span>
-            </span>
-          </button>
-        {/each}
-      {/if}
+              }}
+              onauxclick={(event) => {
+                if (event.button === 1) {
+                  event.preventDefault();
+                  open(item, true);
+                  closeFolder();
+                }
+              }}
+              oncontextmenu={(event) => openLinkMenu(event, item)}
+            >
+              <FavIcon
+                image={favicons.mark(item.icon, item.url)?.image ?? null}
+                tone={favicons.mark(item.icon, item.url)?.tone}
+                size={15}
+                lit
+                fallback={Globe02Icon}
+              />
+              <span class="folder-row-text">
+                <span class="folder-row-title">{item.title}</span>
+                <span class="folder-row-host">{hostOf(item.url ?? "")}</span>
+              </span>
+            </button>
+          {/each}
+        {/if}
+      </div>
     </div>
   </div>
 {/if}
@@ -343,14 +346,33 @@
     color: var(--color-faint);
   }
 
+  /* It floats over the page, and the window is cut to it: solid and still at
+     its own size from the first frame, while what it holds comes in. The rest
+     is what .ui-menu would change once a menu loads its stylesheet. */
   .bookmark-folder-popover {
     position: fixed;
     z-index: 60;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    min-width: 0;
     max-width: calc(100vw - 16px);
     padding: 8px;
+    animation: none;
+  }
+
+  .folder-content {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 0;
+    animation: folder-content-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  @keyframes folder-content-in {
+    from {
+      opacity: 0;
+      translate: 0 6px;
+    }
   }
 
   .bookmark-folder-popover h4 {

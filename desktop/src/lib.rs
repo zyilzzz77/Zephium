@@ -8073,11 +8073,11 @@ fn finish_browser_setup(
             if id.starts_with("preference.search.") {
                 search_providers::cancel_all();
             }
+            // Pages and the Windows stage read it with the smooth-scroll
+            // settings below.
+            #[cfg(target_os = "macos")]
             if let Some(value) = id.strip_prefix("preference.ui.reduce-motion=") {
-                #[cfg(target_os = "macos")]
                 panel::set_reduce_motion(value == "true");
-                #[cfg(target_os = "windows")]
-                zephium_engine::set_reduce_motion(value == "true");
             }
             if let Some(alert) = id.strip_prefix("focus.alert=") {
                 focus_alerts::phase_ended(&emit_handle, alert);

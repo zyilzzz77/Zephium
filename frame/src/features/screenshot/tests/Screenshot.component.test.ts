@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { ScreenshotReply } from "$shared/ipc/bindings";
@@ -28,6 +28,8 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
+import * as notices from "$session/notice.svelte";
+import * as m from "$shared/i18n/messages";
 import * as screenshot from "../lib/screenshot.svelte";
 import ScreenshotChrome from "../components/ScreenshotChrome.svelte";
 
@@ -67,6 +69,7 @@ beforeEach(async () => {
 afterEach(() => {
   screenshot.cancel();
   screenshot.dismiss("done");
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -173,4 +176,126 @@ test("a screenshot Windows took is shown the same way", async () => {
   await render(ScreenshotChrome);
   window.dispatchEvent(new CustomEvent("zephium:screenshot-taken", { detail: taken.shot }));
   await expect.element(page.getByTitle("Drag file to another app or tab")).toBeVisible();
+});
+
+/** What starts to animate from now on, in the order it does. */
+function entrances() {
+  const seen: Element[] = [];
+  const note = (event: Event) => seen.push(event.target as Element);
+  document.addEventListener("animationstart", note);
+  onTestFinished(() => document.removeEventListener("animationstart", note));
+  return seen;
+}
+
+/** The window is cut to the plate and cannot blend: it is whole from its first
+ *  frame, and every cut asked for is the box and the corners it has at rest. */
+function expectStill(plate: Element, key: string) {
+  const style = getComputedStyle(plate);
+  expect(plate.getAnimations()).toEqual([]);
+  expect([style.animationName, style.opacity, style.scale, style.translate]).toEqual([
+    "none",
+    "1",
+    "none",
+    "none",
+  ]);
+  const { x, y, width, height } = plate.getBoundingClientRect();
+  const cuts = native.cuts.mock.calls.filter(([name]) => name === key).map(([, cut]) => cut);
+  expect(cuts.length).toBeGreaterThan(0);
+  const radius = Number.parseFloat(style.borderTopLeftRadius);
+  for (const cut of cuts) expect(cut).toEqual([{ x, y, width, height, radius }]);
+}
+
+test("the notice stands still while its words arrive and its picture settles", async () => {
+  await render(ScreenshotChrome);
+  const seen = entrances();
+  window.dispatchEvent(new CustomEvent("zephium:screenshot-taken", { detail: taken.shot }));
+  await expect.element(page.getByText("300 × 150 · Saved and copied")).toBeVisible();
+  const plate = document.querySelector(".shot-toast")!;
+  const moving = [".picture img", ".copy", ".close"].map((name) => plate.querySelector(name)!);
+  await vi.waitFor(() => expect(new Set(seen)).toEqual(new Set(moving)));
+  await vi.waitFor(() => expectStill(plate, "screenshot-toast"));
+  // The picture grows inside its frame, which hides what the spring overshoots.
+  expect(getComputedStyle(plate.querySelector(".picture")!).overflow).toBe("hidden");
+
+  native.action.mockResolvedValue(false);
+  await page.getByRole("button", { name: "Open folder" }).click();
+  await expect.element(page.getByText("300 × 150 · Saved and copied")).not.toBeInTheDocument();
+  expect(seen).toHaveLength(moving.length);
+});
+
+const BROKEN = "data:image/png;base64,AAAA";
+const stageCuts = () => native.cuts.mock.calls.filter(([key]) => key === "screenshot");
+const drawn = async (frames = 3) => {
+  for (let i = 0; i < frames; i += 1) await new Promise(requestAnimationFrame);
+};
+/** Pictures that are drawn only when the test says so, the oldest first. */
+function heldPictures() {
+  const held: { done: () => void; fail: () => void }[] = [];
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockImplementation(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        held.push({ done: resolve, fail: () => reject(new DOMException("", "EncodingError")) }),
+      ),
+  );
+  return held;
+}
+
+test("the page stays until the picture of it can be drawn", async () => {
+  const held = heldPictures();
+  await render(ScreenshotChrome);
+  await screenshot.take("region");
+  await expect.element(stage()).toHaveFocus();
+  await drawn();
+  expect(stageCuts()).toEqual([]);
+  // Nor does its bare ground show through a cut that is already open.
+  expect(getComputedStyle(stage().element()).opacity).toBe("0");
+  held[0]?.done();
+  await vi.waitFor(() =>
+    expect(stageCuts()).toEqual([
+      ["screenshot", [{ x: 40, y: 20, width: 800, height: 600, radius: 8 }]],
+    ]),
+  );
+  const style = getComputedStyle(stage().element());
+  expect([style.opacity, style.borderTopLeftRadius]).toEqual(["1", "8px"]);
+  expect(stage().element().getAnimations()).toEqual([]);
+});
+
+test("a picture that takes too long does not keep the choice away", async () => {
+  heldPictures();
+  await render(ScreenshotChrome);
+  await screenshot.take("region");
+  await vi.waitFor(() => expect(stageCuts()).toHaveLength(1), { timeout: 3000 });
+});
+
+test("a picture that cannot be read gives the page back and says so", async () => {
+  native.take.mockResolvedValue({ ...ready, image: BROKEN });
+  await render(ScreenshotChrome);
+  await screenshot.take("region");
+  await vi.waitFor(() => expect(native.cancel).toHaveBeenCalledExactlyOnceWith("shot"));
+  await expect.element(stage()).not.toBeInTheDocument();
+  const said = notices.notice();
+  expect(said?.text).toBe(m.screenshot_failed());
+  notices.dismiss(said!.id);
+  expect(stageCuts()).toEqual([]);
+});
+
+test("Escape works while the picture is on its way, and a late answer touches nothing", async () => {
+  const held = heldPictures();
+  native.take.mockResolvedValueOnce({ ...ready, image: BROKEN });
+  await render(ScreenshotChrome);
+  await screenshot.take("region");
+  await expect.element(stage()).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(stage()).not.toBeInTheDocument();
+  await drawn();
+  expect(stageCuts()).toEqual([]);
+
+  native.take.mockResolvedValueOnce({ ...ready, token: "next" });
+  await screenshot.take("region");
+  await expect.element(stage()).toBeVisible();
+  held[0]?.fail();
+  held[1]?.done();
+  await vi.waitFor(() => expect(stageCuts()).toHaveLength(1));
+  await expect.element(stage()).toBeVisible();
+  expect(native.cancel).toHaveBeenCalledExactlyOnceWith("shot");
 });

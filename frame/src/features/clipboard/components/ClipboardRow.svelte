@@ -26,11 +26,12 @@
     now: number;
     /** Given in the quick panel, where choosing an entry pastes it. */
     onpaste?: (id: string) => void;
-    onpreview: (item: ClipboardItem) => void;
+    onpreview: (item: ClipboardItem, from: HTMLElement | undefined) => void;
   } = $props();
 
   let whole = $state<string | null>(null);
   let copied = $state(false);
+  let thumbnail = $state<HTMLElement>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(timer));
 
@@ -74,13 +75,13 @@
 
   function choose() {
     if (onpaste) onpaste(item.id);
-    else if (item.image !== null) onpreview(item);
+    else if (item.image !== null) onpreview(item, thumbnail);
     else if (long) void toggleWhole();
     else void copy();
   }
 </script>
 
-<li class="entry" class:quick={onpaste !== undefined}>
+<li class="entry" class:quick={onpaste !== undefined} data-motion-key={item.id}>
   <button
     type="button"
     class="content"
@@ -90,7 +91,14 @@
     onclick={choose}
   >
     {#if item.image !== null}
-      {#if picture}<img class="picture" src={picture} alt="" loading="lazy" decoding="async" />{/if}
+      {#if picture}<img
+          bind:this={thumbnail}
+          class="picture"
+          src={picture}
+          alt=""
+          loading="lazy"
+          decoding="async"
+        />{/if}
     {:else}
       <span class="text" class:whole={whole !== null}>{whole ?? preview}</span>
     {/if}
@@ -122,7 +130,7 @@
         label={m.clipboard_preview()}
         size={14}
         buttonSize={26}
-        onclick={() => onpreview(item)}
+        onclick={() => onpreview(item, thumbnail)}
       />{/if}
     <IconButton
       icon={Copy01Icon}

@@ -120,6 +120,12 @@ and opacity; preserve reduced-motion paths. Keyed list departures use inert ghos
 stripped of native sentinels. Reuse list motion, selection-plate and sidebar-shape
 helpers rather than creating competing gesture or measurement loops.
 
+On Windows the chrome window is cut to a panel that lies over a page, and never
+blends with it. Such a panel is opaque, stands at its final place and size from the
+first frame and goes at once; only what it holds moves. Animate a panel's own box,
+where no page can lie under it, with `scale` and `translate`, which `airspaceCut`
+takes back out, never with `transform`. Pass the cut the panel's own corner radius.
+
 Notes/Tasks hosts need explicit width, flex growth and zero minimum width with
 inline-size containment. Test list/detail navigation in both actual ToolSlot hosts.
 Only an open note mounts its lazy editor; list previews come from the native index.
