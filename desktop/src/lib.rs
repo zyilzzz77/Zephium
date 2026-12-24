@@ -2288,6 +2288,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             autofill::autofill_form_entries_clear,
             autofill::autofill_never_save_remove,
             mini::peek_action,
+            mini::peek_place,
             screenshot::peek_backdrop,
             file_handoff::file_drag,
             file_handoff::file_copy,
@@ -7808,7 +7809,7 @@ fn finish_browser_setup(
     mini::init_peek(
         APP_STORE
             .get()
-            .and_then(|store| store.app_setting("peek.trigger")),
+            .map(|store| store.as_ref() as &dyn zephium_core::ports::store::Store),
     );
     let engine = Arc::new(zephium_engine::install(
         #[cfg(any(target_os = "macos", target_os = "windows"))]

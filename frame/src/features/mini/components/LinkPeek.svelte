@@ -20,7 +20,18 @@
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import { acceptMiniTab, hostOf } from "../lib/mini-model";
-  import { layoutOf, secure, surroundings, tabOf, type Rect } from "../lib/peek-model";
+  import {
+    EDGES,
+    layoutOf,
+    loosened,
+    moved,
+    placed,
+    secure,
+    surroundings,
+    tabOf,
+    type Hold,
+    type Rect,
+  } from "../lib/peek-model";
 
   /** The bar and the dimmed ground of a link preview. The previewed page is
    *  native and lies in the hole the ground leaves; its title and address are
@@ -29,6 +40,8 @@
   const KEY = "peek";
   /** The longest the page beneath may keep the preview waiting. */
   const BACKDROP_MS = 450;
+  /** The longest native may take to lay the page where it was let go. */
+  const SETTLE_MS = 250;
 
   let view = $state.raw<PeekView | null>(null);
   let tab = $state.raw<TabView | null>(null);
@@ -39,6 +52,67 @@
 
   let window_ = $derived(view?.mini.window ?? null);
   let layout = $derived(layoutOf(view?.layout));
+
+  /** How far a pressed bar may stray before it is dragged, not clicked. */
+  const SLOP = 4;
+  type Grip = {
+    hold: Hold;
+    pointer: number;
+    from: { x: number; y: number };
+    /** The card as it was taken hold of; none until it moves. */
+    start: Rect | null;
+  };
+  let grip: Grip | null = null;
+  /** Where the hand has the card; native follows a frame at a time. */
+  let held = $state.raw<Rect | null>(null);
+  let frame = 0;
+  let card = $derived(held ?? layout?.card ?? null);
+
+  function place(settled: boolean) {
+    if (!held || !layout) return;
+    void commands.peekPlace(placed(held, layout.area), settled).catch(() => {});
+  }
+
+  function take(event: PointerEvent, hold: Hold) {
+    if (event.button !== 0 || !layout || grip) return;
+    if (hold === "bar" && (event.target as Element).closest("button")) return;
+    grip = {
+      hold,
+      pointer: event.pointerId,
+      from: { x: event.clientX, y: event.clientY },
+      start: null,
+    };
+    // The page is a window of its own: held, the pointer stays ours over it.
+    (event.currentTarget as Element).setPointerCapture(event.pointerId);
+  }
+
+  function drag(event: PointerEvent) {
+    if (grip?.pointer !== event.pointerId || !layout) return;
+    const by = { x: event.clientX - grip.from.x, y: event.clientY - grip.from.y };
+    if (!grip.start) {
+      if (Math.hypot(by.x, by.y) < SLOP) return;
+      grip.start = view?.expanded ? loosened(layout, grip.from) : layout.card;
+    }
+    held = moved(grip.start, layout.area, grip.hold, by);
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      place(false);
+    });
+  }
+
+  function release(event: PointerEvent) {
+    if (grip?.pointer !== event.pointerId) return;
+    grip = null;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    // The card stays in the hand's place until native tells of its own.
+    place(true);
+    if (!held) return;
+    const mine = held;
+    setTimeout(() => {
+      if (held === mine) held = null;
+    }, SETTLE_MS);
+  }
 
   /** A control native does not take up says so instead of doing nothing. */
   function act(intent: PeekIntent) {
@@ -56,6 +130,10 @@
     flushSync(() => {
       tab = next ? tabOf(tab, next) : null;
       view = next;
+      if (!next) {
+        grip = null;
+        held = null;
+      }
     });
   }
 
@@ -99,7 +177,10 @@
 
   let last = "[]";
   $effect(() => {
-    const cuts = layout && grounded ? surroundings(layout) : [];
+    // While it is held the ground is whole, with the page above it: nothing
+    // of the page beneath shows where the card has just been.
+    const cuts =
+      !layout || !grounded ? [] : held ? [{ ...layout.area, radius: 0 }] : surroundings(layout);
     const encoded = JSON.stringify(cuts);
     untrack(() => {
       if (encoded === last) return;
@@ -157,15 +238,21 @@
           />{/if}
         <span class="dim"></span>
       </div>
-      <div class="card" style={at(layout.card)}></div>
+      {#if card}<div class="card" style={at(card)}></div>{/if}
     {/if}
     <header
       class="bar"
       role="dialog"
+      tabindex="-1"
       aria-label={m.peek_title()}
-      style={layout
-        ? `left: ${layout.card.x}px; top: ${layout.card.y}px; width: ${layout.card.width}px`
-        : undefined}
+      style={card ? `left: ${card.x}px; top: ${card.y}px; width: ${card.width}px` : undefined}
+      onpointerdown={(event) => take(event, "bar")}
+      onpointermove={drag}
+      onpointerup={release}
+      onlostpointercapture={release}
+      ondblclick={(event) => {
+        if (!(event.target as Element).closest("button")) act("resize");
+      }}
     >
       <div class="group" role="group" aria-label={m.ui_navigation()}>
         <IconButton
@@ -209,19 +296,23 @@
               title={secure(tab.url) ? m.peek_secure() : m.peek_not_secure()}
               ><Icon icon={secure(tab.url) ? SquareLock02Icon : Alert02Icon} size={13} /></span
             >{/if}
-          <span class="host" data-zephium-address>{hostOf(tab.url)}</span>
+          <span class="host" title={hostOf(tab.url)}
+            ><bdo dir="ltr" data-zephium-address>{hostOf(tab.url)}</bdo></span
+          >
           <span class="title" data-zephium-tab-label>{tab.title}</span>
         </div>
       {/if}
       <div class="group end">
-        <IconButton
-          icon={copied ? Tick02Icon : Link01Icon}
-          label={copied ? m.peek_url_copied() : m.peek_copy_url()}
-          size={15}
-          buttonSize={28}
-          disabled={!tab?.url}
-          onclick={() => void copyUrl()}
-        />
+        <span class="extra"
+          ><IconButton
+            icon={copied ? Tick02Icon : Link01Icon}
+            label={copied ? m.peek_url_copied() : m.peek_copy_url()}
+            size={15}
+            buttonSize={28}
+            disabled={!tab?.url}
+            onclick={() => void copyUrl()}
+          /></span
+        >
         <IconButton
           icon={view.expanded ? ArrowShrink01Icon : ArrowExpand01Icon}
           label={view.expanded ? m.peek_restore() : m.peek_expand()}
@@ -229,14 +320,16 @@
           buttonSize={28}
           onclick={() => act("resize")}
         />
-        <IconButton
-          icon={LayoutTwoColumnIcon}
-          label={m.peek_open_split()}
-          size={15}
-          buttonSize={28}
-          disabled={!tab}
-          onclick={() => act("open_in_split")}
-        />
+        <span class="extra"
+          ><IconButton
+            icon={LayoutTwoColumnIcon}
+            label={m.peek_open_split()}
+            size={15}
+            buttonSize={28}
+            disabled={!tab}
+            onclick={() => act("open_in_split")}
+          /></span
+        >
         <IconButton
           icon={LinkSquare02Icon}
           label={m.peek_open_tab()}
@@ -256,6 +349,20 @@
       {#if tab?.loading}<span class="loading" role="progressbar" aria-label={m.surface_loading()}
         ></span>{/if}
     </header>
+    {#if card && !view.expanded}
+      {#each EDGES as edge (edge)}
+        <span
+          class="edge"
+          data-edge={edge}
+          role="presentation"
+          style={at(card)}
+          onpointerdown={(event) => take(event, edge)}
+          onpointermove={drag}
+          onpointerup={release}
+          onlostpointercapture={release}
+        ></span>
+      {/each}
+    {/if}
   </div>
 {/if}
 
@@ -303,7 +410,74 @@
     gap: 10px;
     height: 44px;
     padding-inline: 8px;
+    container: peek-bar / inline-size;
+    touch-action: none;
+    user-select: none;
     color: var(--color-text);
+  }
+
+  /* Each edge covers the card's place and is cut down to its own strip, in
+     the room the page leaves inside the card and a little outside it. */
+  .edge {
+    --grip: 8px;
+    --out: 3px;
+    --corner: 16px;
+
+    position: fixed;
+    z-index: 51;
+    pointer-events: none;
+    touch-action: none;
+  }
+
+  .edge::after {
+    position: absolute;
+    pointer-events: auto;
+    content: "";
+  }
+
+  .edge[data-edge="n"]::after,
+  .edge[data-edge="s"]::after {
+    right: var(--corner);
+    left: var(--corner);
+    height: var(--grip);
+    cursor: ns-resize;
+  }
+
+  .edge[data-edge="e"]::after,
+  .edge[data-edge="w"]::after {
+    top: var(--corner);
+    bottom: var(--corner);
+    width: var(--grip);
+    cursor: ew-resize;
+  }
+
+  .edge:is([data-edge="ne"], [data-edge="nw"], [data-edge="se"], [data-edge="sw"])::after {
+    width: var(--corner);
+    height: var(--corner);
+  }
+
+  .edge:is([data-edge="nw"], [data-edge="se"])::after {
+    cursor: nwse-resize;
+  }
+
+  .edge:is([data-edge="ne"], [data-edge="sw"])::after {
+    cursor: nesw-resize;
+  }
+
+  .edge[data-edge^="n"]::after {
+    top: calc(-1 * var(--out));
+  }
+
+  .edge[data-edge^="s"]::after {
+    bottom: calc(-1 * var(--out));
+  }
+
+  .edge[data-edge$="e"]::after {
+    right: calc(-1 * var(--out));
+  }
+
+  .edge[data-edge$="w"]::after {
+    left: calc(-1 * var(--out));
   }
 
   .group {
@@ -332,15 +506,19 @@
     color: var(--color-muted);
   }
 
+  /* Who a page belongs to is told by the end of its host, so a long one loses
+     its beginning: `accounts.google.com.evil.test` never reads as Google. */
   .host {
-    flex: none;
-    max-width: 50%;
+    flex: 0 1 auto;
+    min-width: 0;
     overflow: hidden;
     font-weight: 550;
+    direction: rtl;
     text-overflow: ellipsis;
   }
 
   .title {
+    flex: 1 1 0;
     min-width: 0;
     overflow: hidden;
     color: var(--color-muted);
@@ -349,6 +527,14 @@
 
   .end {
     margin-inline-start: auto;
+  }
+
+  /* In a narrow card the host comes before what can be done elsewhere. */
+  @container peek-bar (width < 560px) {
+    .title,
+    .extra {
+      display: none;
+    }
   }
 
   .loading {

@@ -2033,6 +2033,8 @@ pub enum EngineEvent {
         id: ItemId,
         child: ItemId,
         foreground: bool,
+        /// The page opened it to sign the person in.
+        signs_in: bool,
         adoption: NativeTabAdoption,
     },
     NativeTabCloseRequested {

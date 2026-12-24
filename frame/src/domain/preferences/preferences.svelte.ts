@@ -90,7 +90,13 @@ const defaults = {
   "screenshot.auto-save": "true",
   "screenshot.auto-copy": "true",
   "screenshot.windows": "true",
-  "peek.trigger": "auto",
+  "peek.trigger": "smart",
+  "peek.messages": "true",
+  "peek.skip-search": "true",
+  "peek.logins": "true",
+  "peek.external": "false",
+  "peek.remember": "true",
+  "peek.frame": "",
 } as const;
 export type PreferenceKey = keyof typeof defaults;
 // WebKitGTK admits 32 requests per context; lazy modules must not lose that race.

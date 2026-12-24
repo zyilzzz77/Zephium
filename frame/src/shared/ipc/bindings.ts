@@ -791,6 +791,11 @@ export const commands = {
 	autofillNeverSaveRemove: (origin: string, category: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_never_save_remove", { origin, category, spaceId }),
 	peekAction: (action: PeekIntent) => __TAURI_INVOKE<OperationAdmission>("peek_action", { action }),
 	/**
+	 *  Follows the person's hand on the preview's bar or edge: its card within the
+	 *  pages' area, in the interface's pixels. The shell holds it to the area.
+	 */
+	peekPlace: (card: [number, number, number, number], settled: boolean) => __TAURI_INVOKE<boolean>("peek_place", { card, settled }),
+	/**
 	 *  A picture of the page in front, for a link preview to show dimmed around
 	 *  itself; `open` false forgets it. None when it could not be taken in time.
 	 */
@@ -3452,6 +3457,8 @@ export type PeekLayoutView = {
 	card: PeekRect,
 	/**  The page itself, which the chrome leaves free. */
 	page: PeekRect,
+	/**  The card as it floats, also while it fills the area. */
+	floating: PeekRect,
 };
 
 export type PeekRect = {

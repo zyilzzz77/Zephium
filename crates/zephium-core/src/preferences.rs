@@ -90,6 +90,12 @@ pub const KEYS: &[&str] = &[
     "screenshot.auto-copy",
     "screenshot.windows",
     "peek.trigger",
+    "peek.messages",
+    "peek.skip-search",
+    "peek.logins",
+    "peek.external",
+    "peek.remember",
+    "peek.frame",
 ];
 
 /// SmartScreen ships on. Only an explicit persisted false disables the
@@ -363,7 +369,9 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         // Days a clipboard entry without a pin outlives its last use.
         "clipboard.expire" => matches!(value, "never" | "7" | "30"),
         // Which links open in a preview by themselves.
-        "peek.trigger" => matches!(value, "auto" | "auto-all" | "menu" | "off"),
+        "peek.trigger" => matches!(value, "smart" | "external" | "menu" | "off"),
+        // Where the person put a preview, or nothing.
+        "peek.frame" => value.is_empty() || crate::layout::PeekFrame::parse(value).is_some(),
         "download-indicator.visibility" => matches!(value, "activity" | "always" | "off"),
         "download-indicator.completion" => matches!(value, "2" | "3" | "5" | "10" | "manual"),
         "download-indicator.show-percentage" | "download-indicator.show-speed" => {
@@ -411,6 +419,11 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         | "screenshot.auto-save"
         | "screenshot.auto-copy"
         | "screenshot.windows"
+        | "peek.messages"
+        | "peek.skip-search"
+        | "peek.logins"
+        | "peek.external"
+        | "peek.remember"
         | "focus.breaks" => {
             matches!(value, "true" | "false")
         }

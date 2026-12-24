@@ -1392,6 +1392,8 @@ pub struct PeekLayoutView {
     pub card: PeekRect,
     /// The page itself, which the chrome leaves free.
     pub page: PeekRect,
+    /// The card as it floats, also while it fills the area.
+    pub floating: PeekRect,
 }
 
 /// A link preview: a mini window's page over the main window's.

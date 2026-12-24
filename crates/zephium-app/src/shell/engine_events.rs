@@ -409,8 +409,14 @@ impl Shell {
                 id,
                 child,
                 foreground,
+                signs_in,
                 adoption,
-            } => self.adopt_linked_native_tab(id, child, foreground, adoption),
+            } => {
+                // Signing in lies over the page that asked, where it can.
+                if !(signs_in && foreground && self.adopt_peek(id, child, &adoption)) {
+                    self.adopt_linked_native_tab(id, child, foreground, adoption);
+                }
+            }
             EngineEvent::NativeTabCloseRequested { id } => self.close_owned_native_tab(id),
             EngineEvent::MediaReturnRequested { id } => self.return_to_media(id),
             EngineEvent::PageOpenBlocked { id, url } => {

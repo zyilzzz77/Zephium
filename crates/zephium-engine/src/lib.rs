@@ -121,9 +121,9 @@ pub fn set_reduce_motion(_reduce: bool) {}
 
 pub use host::smooth_scroll::SmoothScroll;
 
+pub use host::peek::set_link_peek;
 #[cfg(target_os = "windows")]
 pub use host::peek::set_page_menu_labels;
-pub use host::peek::{set_link_peek, LinkPeek};
 /// The key command a link preview's page answers Escape with.
 pub const PEEK_CLOSE_COMMAND: &str = "peek.close";
 

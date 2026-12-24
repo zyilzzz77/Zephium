@@ -11,21 +11,25 @@ use super::EngineHost;
 
 #[cfg(target_os = "windows")]
 use zephium_core::link_peek::previewable;
-pub use zephium_core::link_peek::LinkPeek;
+pub use zephium_core::link_peek::{LinkPeek, PeekRules};
 
-static MODE: std::sync::RwLock<LinkPeek> = std::sync::RwLock::new(LinkPeek::Auto);
+static RULES: std::sync::RwLock<PeekRules> = std::sync::RwLock::new(PeekRules::DEFAULT);
 #[cfg(target_os = "windows")]
 static MENU_LABELS: std::sync::RwLock<(String, String)> =
     std::sync::RwLock::new((String::new(), String::new()));
 
-pub fn set_link_peek(mode: LinkPeek) {
-    *MODE
+/// Takes a stored preference; one that is not about links changes nothing.
+pub fn set_link_peek(key: &str, value: Option<&str>) {
+    let _ = RULES
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .apply(key, value);
 }
 
-pub(super) fn mode() -> LinkPeek {
-    *MODE.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+pub(super) fn rules() -> PeekRules {
+    *RULES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// What the page menu calls a preview and a screenshot, in the interface's
@@ -102,7 +106,7 @@ impl Held {
 /// link: WebView2's way of asking for a window of its own. The middle button
 /// and Ctrl choose a tab, and a page that sizes its window wants a real one.
 pub(super) fn shift_click(clicked: bool, held: Held, middle: bool, sized: bool) -> bool {
-    clicked && !middle && !sized && held.only_shift() && mode().automatic()
+    clicked && !middle && !sized && held.only_shift() && rules().mode.automatic()
 }
 
 /// Judges a navigation of the page itself: true when it was a pressed link
@@ -121,7 +125,7 @@ pub(super) fn opens_here(
             return false;
         };
         let committed = navigation.committed_snapshot().map(|(_, url)| url);
-        let shown = previews(mode(), &link, target, Opening::Here, committed.as_deref())
+        let shown = previews(rules(), &link, target, Opening::Here, committed.as_deref())
             && !page_floats(id.get());
         if shown {
             permit.emit(
@@ -235,7 +239,7 @@ pub(super) fn offer_in_menu(
     use windows::core::{BOOL, PWSTR};
 
     let label = labels().0;
-    if label.is_empty() || mode() == LinkPeek::Off {
+    if label.is_empty() || rules().mode == LinkPeek::Off {
         return Ok(());
     }
     // SAFETY: live arguments of this callback; the string is owned and freed
@@ -305,10 +309,10 @@ mod tests {
             false,
             false
         ));
-        for other in [LinkPeek::Menu, LinkPeek::Off] {
-            set_link_peek(other);
+        for other in ["menu", "off"] {
+            set_link_peek("peek.trigger", Some(other));
             assert!(!shift_click(true, shift, false, false));
         }
-        set_link_peek(LinkPeek::Auto);
+        set_link_peek("peek.trigger", None);
     }
 }

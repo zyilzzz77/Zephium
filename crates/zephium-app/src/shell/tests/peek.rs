@@ -458,3 +458,265 @@ fn a_link_no_preview_can_show_goes_where_the_page_meant_it_to() {
     peek.ask(page, "https://three.example/");
     assert_eq!(peek.tabs(), tabs + 1);
 }
+
+impl Peek {
+    fn set(&mut self, key: &str, value: &str) {
+        let taken = self.shell.handle_operation(Command::SetAppSetting {
+            key: key.into(),
+            value: value.into(),
+        });
+        assert!(done(&taken), "{key}={value}");
+    }
+
+    /// Page `from` opened a window; whether the shell took it in, and it.
+    fn window_opened(&mut self, from: ItemId, signs_in: bool, foreground: bool) -> (ItemId, bool) {
+        let child = ItemId::generate();
+        let (send, receive) = std::sync::mpsc::channel();
+        self.shell
+            .handle(Command::Engine(EngineEvent::NativeTabOpened {
+                id: from,
+                child,
+                foreground,
+                signs_in,
+                adoption: zephium_core::ports::engine::NativeTabAdoption::new(move |taken| {
+                    let _ = send.send(taken);
+                }),
+            }));
+        (child, receive.recv().unwrap())
+    }
+
+    fn place(&mut self, at: [i32; 4], settled: bool) -> zephium_ipc::PeekLayoutView {
+        let [x, y, width, height] = at;
+        let frame = zephium_core::layout::PeekFrame::new(x, y, width, height).unwrap();
+        assert!(done(&self.act(crate::MiniAction::Place { frame, settled })));
+        self.view().unwrap().layout.expect("shown")
+    }
+}
+
+/// The card from the corner of the pages it lies over.
+fn card(layout: &zephium_ipc::PeekLayoutView) -> [i32; 4] {
+    [
+        layout.card.x - layout.area.x,
+        layout.card.y - layout.area.y,
+        layout.card.width,
+        layout.card.height,
+    ]
+    .map(|side| side.round() as i32)
+}
+
+#[test]
+fn signing_in_lies_over_the_page_and_goes_when_it_closes_itself() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    let tabs = peek.tabs();
+    let calls = peek.engine.calls().len();
+
+    let (child, taken) = peek.window_opened(opener, true, true);
+
+    assert!(taken);
+    let (window, page) = peek.previewed();
+    assert_eq!(page, child);
+    assert_eq!(peek.tabs(), tabs);
+    assert_eq!(active_id(&peek.screen), opener);
+    // The page the engine made is the one shown: never a new one, which its
+    // opener would know nothing of, nor the address loaded again.
+    let since = peek.engine.calls().split_off(calls);
+    assert!(!since
+        .iter()
+        .any(|call| call.starts_with("create ") || call.starts_with("navigate ")));
+    assert!(since
+        .iter()
+        .any(|call| call == &format!("layout@{window} {child}")));
+
+    peek.shell
+        .handle(Command::Engine(EngineEvent::NativeTabCloseRequested {
+            id: child,
+        }));
+    assert!(peek.view().is_none());
+    assert!(peek.closed(child));
+    assert_eq!(active_id(&peek.screen), opener);
+    assert_eq!(peek.tabs(), tabs);
+}
+
+#[test]
+fn a_sign_in_under_way_waits_as_a_tab_while_another_is_looked_at() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    let (child, _) = peek.window_opened(opener, true, true);
+    let tabs = peek.tabs();
+
+    peek.shell.handle(Command::Run("tab.new".into()));
+
+    assert!(peek.view().is_none());
+    assert!(!peek.closed(child));
+    assert!(peek.shell.mini.windows.is_empty());
+    assert!(matches!(
+        peek.shell.items.get(child).map(|item| item.placement),
+        Some(Placement::Space { .. })
+    ));
+    assert_ne!(active_id(&peek.screen), child);
+    assert_eq!(peek.tabs(), tabs + 2);
+    // Done, it still goes by itself.
+    peek.shell
+        .handle(Command::Engine(EngineEvent::NativeTabCloseRequested {
+            id: child,
+        }));
+    assert!(peek.closed(child));
+}
+
+#[test]
+fn links_of_a_sign_in_do_not_lead_it_away() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    let (child, _) = peek.window_opened(opener, true, true);
+    let tabs = peek.tabs();
+    peek.shell
+        .handle(Command::Engine(EngineEvent::NewWindowRequested {
+            id: child,
+            url: "https://help.example/".into(),
+        }));
+    assert_eq!(peek.previewed().1, child);
+    assert_eq!(peek.tabs(), tabs + 1);
+    assert!(!peek
+        .engine
+        .calls()
+        .iter()
+        .any(|call| call.contains(&child.to_string()) && call.contains("help.example")));
+}
+
+#[test]
+fn other_windows_and_unwanted_sign_ins_are_tabs_as_before() {
+    for (key, value) in [("peek.logins", "false"), ("peek.trigger", "off")] {
+        let mut peek = peek();
+        let opener = peek.page("https://one.example/");
+        let tabs = peek.tabs();
+        for (signs_in, foreground) in [(false, true), (true, false)] {
+            assert!(peek.window_opened(opener, signs_in, foreground).1);
+            assert!(peek.view().is_none());
+        }
+        peek.set(key, value);
+        assert!(peek.window_opened(opener, true, true).1);
+        assert!(peek.view().is_none());
+        assert_eq!(peek.tabs(), tabs + 3);
+    }
+}
+
+#[test]
+fn a_private_sign_in_stays_private_wherever_it_waits() {
+    let mut peek = peek();
+    peek.shell.handle(Command::Run("window.newPrivate".into()));
+    let opener = peek.page("https://one.example/");
+    let private = peek.shell.profile_of_item(opener);
+    let (child, taken) = peek.window_opened(opener, true, true);
+    assert!(taken);
+    assert_eq!(peek.previewed().1, child);
+    assert_eq!(peek.shell.profile_of_item(child), private);
+    peek.shell.handle(Command::Run("tab.new".into()));
+    assert_eq!(peek.shell.profile_of_item(child), private);
+    assert!(peek.shell.private_shown());
+}
+
+#[test]
+fn a_preview_goes_where_it_is_put_and_never_out_of_reach() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    peek.ask(opener, "https://two.example/");
+    let (window, _) = peek.previewed();
+
+    assert_eq!(
+        card(&peek.place([20, 30, 500, 400], false)),
+        [20, 30, 500, 400]
+    );
+    let layout = peek.place([9000, 9000, 500, 400], false);
+    assert_eq!(layout.card.x + 500.0, layout.area.x + layout.area.width);
+    assert_eq!(layout.card.y + 400.0, layout.area.y + layout.area.height);
+    let least = card(&peek.place([0, 0, 1, 1], false));
+    assert_eq!(least, [0, 0, 360, 280]);
+    let most = peek.place([0, 0, 9000, 9000], false);
+    assert_eq!(most.card, most.area);
+
+    // Filled and back, it has the very place it had.
+    peek.place([20, 30, 500, 400], true);
+    assert!(done(&peek.act(crate::MiniAction::Resize)));
+    let full = peek.view().unwrap().layout.unwrap();
+    assert_eq!(full.card, full.area);
+    assert_eq!(full.floating.width, 500.0);
+    assert!(done(&peek.act(crate::MiniAction::Resize)));
+    let back = peek.view().unwrap().layout.unwrap();
+    assert_eq!(card(&back), [20, 30, 500, 400]);
+    assert_eq!(back.floating, back.card);
+
+    // Taken hold of while filled, it floats.
+    assert!(done(&peek.act(crate::MiniAction::Resize)));
+    peek.place([40, 0, 500, 400], false);
+    assert!(!peek.view().unwrap().expanded);
+    assert_eq!(peek.previewed().0, window);
+}
+
+#[test]
+fn the_next_preview_opens_where_the_last_was_left() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    peek.ask(opener, "https://two.example/");
+    let first = card(&peek.view().unwrap().layout.unwrap());
+    // On its way it is nowhere yet.
+    peek.place([5, 6, 640, 480], false);
+    assert_eq!(peek.shell.store.app_setting("peek.frame"), None);
+    peek.place([20, 30, 500, 400], true);
+    assert_eq!(
+        peek.shell.store.app_setting("peek.frame").as_deref(),
+        Some("20,30,500,400")
+    );
+    peek.ask(opener, "https://three.example/");
+    let shown = |peek: &Peek| card(&peek.view().unwrap().layout.unwrap());
+    assert_eq!(shown(&peek), [20, 30, 500, 400]);
+
+    // A smaller window holds it whole.
+    peek.shell
+        .handle(Command::SetWindowSize(Size::new(700.0, 420.0)));
+    let small = peek.view().unwrap().layout.unwrap();
+    assert!(small.card.x + small.card.width <= small.area.x + small.area.width);
+    assert!(small.card.y + small.card.height <= small.area.y + small.area.height);
+    peek.shell
+        .handle(Command::SetWindowSize(Size::new(1200.0, 800.0)));
+    assert_eq!(shown(&peek), [20, 30, 500, 400]);
+
+    // Put back, the open one goes to the middle at once.
+    peek.set("peek.frame", "");
+    assert_eq!(shown(&peek), first);
+
+    // Not remembered, a place holds for the one that was put there.
+    peek.set("peek.remember", "false");
+    peek.place([20, 30, 500, 400], true);
+    assert_eq!(shown(&peek), [20, 30, 500, 400]);
+    peek.ask(opener, "https://four.example/");
+    assert_eq!(shown(&peek), first);
+}
+
+#[test]
+fn another_applications_link_is_previewed_only_when_asked_for() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    let tabs = peek.tabs();
+    let open = |peek: &mut Peek, urls: &[&str]| {
+        peek.shell.handle(Command::OpenExternal(
+            urls.iter().map(ToString::to_string).collect(),
+        ));
+    };
+    open(&mut peek, &["https://two.example/"]);
+    assert!(peek.view().is_none());
+    assert_eq!(peek.tabs(), tabs + 1);
+
+    let effects = peek.shell.focus_tab(opener);
+    peek.shell.commit(effects);
+    peek.set("peek.external", "true");
+    open(&mut peek, &["https://three.example/"]);
+    assert!(peek.view().is_some());
+    assert_eq!(peek.tabs(), tabs + 1);
+    // Several at once, or a sign-in, are tabs.
+    open(&mut peek, &["https://a.example/", "https://b.example/"]);
+    assert_eq!(peek.tabs(), tabs + 3);
+    open(&mut peek, &["https://accounts.google.com/x"]);
+    assert_eq!(peek.tabs(), tabs + 4);
+    assert!(peek.view().is_none());
+}

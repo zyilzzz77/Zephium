@@ -638,12 +638,16 @@ while a private window is in front. With the clipboard history off nothing else 
 is read.
 
 **Link previews (Windows).** A link opens in a preview by itself when the person plainly
-presses one that would open a tab or leave the site (`zephium-core/src/link_peek.rs`).
-Which link was pressed is told by a listener in an isolated world, which the page
+presses one that leaves a messaging or mail site, and, where they choose so, any that
+would open a tab or leave the site (`zephium-core/src/link_peek.rs`). Search engines'
+pages are left out unless the person asks for them. Which link was pressed is told by a listener in an isolated world, which the page
 neither sees nor can speak for; it is believed for one opening of that exact address.
 Whatever is not such a press goes its usual way: scripts' own windows, sized pop-ups,
 downloads, `rel=opener` links, Ctrl and middle clicks, and addresses that sign people in
-or take payment. Only ordinary web addresses are previewed. The page runs in the storage partition of the
+or take payment. Only ordinary web addresses are previewed. A window a page opens to
+sign the person in is shown as a preview too: the page WebView2 made for it is adopted,
+never loaded anew, so it keeps its opener and its profile. It is not led elsewhere, and
+becomes a tab when another tab is shown. The page runs in the storage partition of the
 Space it was opened from, private ones included, and passes the same presentation check
 as a mini window: its bar must show the exact address before the page appears. One
 preview is open at most. It ends, view and all, with the tab it lies over, and becomes a

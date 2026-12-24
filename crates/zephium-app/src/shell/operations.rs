@@ -461,6 +461,10 @@ impl Shell {
             return;
         }
         let mut urls: Vec<String> = urls.into_iter().take(limit).collect();
+        if self.open_external_peek(&urls) {
+            (self.emit)(Projection::ExternalTabsOpened);
+            return;
+        }
         if self.external_links_open_mini() {
             urls.retain(|url| {
                 zephium_core::navigation::external_target(url)
@@ -1075,6 +1079,9 @@ impl Shell {
             }
         }
         self.tab_preferences.apply(&key, &value);
+        if key == "peek.frame" {
+            self.reframe_peek();
+        }
         if key == "ui.tab-layout" {
             // A live switch between the left sidebar and the top tab bar
             // changes every window's layout mode and relayouts atomically;

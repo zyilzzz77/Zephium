@@ -1,6 +1,8 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import SettingsGroup from "$shared/ui/SettingsGroup";
+  import { IS_WINDOWS } from "$shared/platform";
+  import PeekPreferences from "../PeekPreferences.svelte";
   import PreferenceSelect from "../PreferenceSelect.svelte";
   import PreferenceSwitch from "../PreferenceSwitch.svelte";
 </script>
@@ -14,6 +16,7 @@
     preference="tabs.automatic-pip"
   /></SettingsGroup
 >
+{#if IS_WINDOWS}<PeekPreferences />{/if}
 <SettingsGroup title={m.tabs_group_closing()}
   ><PreferenceSelect id="tabs.close" preference="tabs.after-close" /><PreferenceSelect
     id="tabs.close-button"

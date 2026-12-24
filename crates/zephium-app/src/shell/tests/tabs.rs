@@ -394,6 +394,7 @@ fn native_tab_adoption_preserves_background_focus_and_does_not_replay_navigation
             id: source,
             child,
             foreground,
+            signs_in: false,
             adoption: zephium_core::ports::engine::NativeTabAdoption::new(move |ok| {
                 send.send(ok).unwrap()
             }),
@@ -428,6 +429,7 @@ fn native_tab_adoption_rejects_an_unknown_source_and_cleans_up_the_lease() {
         id: ItemId::generate(),
         child,
         foreground: true,
+        signs_in: false,
         adoption: zephium_core::ports::engine::NativeTabAdoption::new(move |ok| {
             send.send(ok).unwrap()
         }),
@@ -448,6 +450,7 @@ fn download_cleanup_does_not_close_a_native_tab_that_has_committed_a_document() 
         id: source,
         child,
         foreground: true,
+        signs_in: false,
         adoption: zephium_core::ports::engine::NativeTabAdoption::new(|_| {}),
     }));
     commit_url(&mut shell, child, "https://example.com/other");
@@ -475,6 +478,7 @@ fn native_foreground_selection_waits_for_presentation_and_respects_newer_user_se
             id: source,
             child,
             foreground,
+            signs_in: false,
             adoption: zephium_core::ports::engine::NativeTabAdoption::new(|_| {}),
         }));
         assert_eq!(active_id(&screen), source);
@@ -518,6 +522,7 @@ fn native_close_request_only_closes_an_owned_child() {
         id: source,
         child,
         foreground: true,
+        signs_in: false,
         adoption: zephium_core::ports::engine::NativeTabAdoption::new(|_| {}),
     }));
     shell.handle(Command::Engine(EngineEvent::NativeTabCloseRequested {
@@ -537,6 +542,7 @@ fn native_download_cleanup_survives_a_space_switch() {
         id: source,
         child,
         foreground: true,
+        signs_in: false,
         adoption: zephium_core::ports::engine::NativeTabAdoption::new(|_| {}),
     }));
     let other = SpaceId::from(9001);

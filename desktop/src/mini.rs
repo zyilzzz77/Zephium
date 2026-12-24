@@ -781,17 +781,52 @@ pub(crate) fn peek_action(caller: WebviewWindow, action: PeekIntent) -> Operatio
     act(caller.app_handle(), window, action)
 }
 
+/// Follows the person's hand on the preview's bar or edge: its card within the
+/// pages' area, in the interface's pixels. The shell holds it to the area.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn peek_place(
+    caller: WebviewWindow,
+    shell: State<'_, Handle>,
+    card: [i32; 4],
+    settled: bool,
+) -> bool {
+    if !authorize(&caller, CallerPolicy::Main, "peek_place") {
+        return false;
+    }
+    let [x, y, width, height] = card;
+    let (Some(window), Some(frame)) = (
+        previewed(),
+        zephium_core::layout::PeekFrame::new(x, y, width, height),
+    ) else {
+        return false;
+    };
+    shell.dispatch(Command::Mini {
+        window,
+        action: MiniAction::Place { frame, settled },
+    })
+}
+
 /// Follows the preference that says which links open in a preview.
 pub(crate) fn peek_preference_changed(key: &str, value: &str) {
-    if key == PEEK_TRIGGER {
-        zephium_engine::set_link_peek(zephium_engine::LinkPeek::parse(Some(value)));
-    }
+    zephium_engine::set_link_peek(key, Some(value));
 }
 
 /// Names the page menu's item in the interface's language, and reads which
 /// links open one.
-pub(crate) fn init_peek(trigger: Option<String>) {
-    zephium_engine::set_link_peek(zephium_engine::LinkPeek::parse(trigger.as_deref()));
+pub(crate) fn init_peek(store: Option<&dyn zephium_core::ports::store::Store>) {
+    if let Some(store) = store {
+        // A choice stored under a name it no longer has.
+        let renamed = store
+            .app_setting(PEEK_TRIGGER)
+            .and_then(|value| zephium_core::link_peek::renamed_trigger(&value));
+        if let Some(now) = renamed {
+            let _ = store.set_app_setting(PEEK_TRIGGER.into(), now.into());
+        }
+        for key in [PEEK_TRIGGER, "peek.messages", "peek.skip-search"] {
+            zephium_engine::set_link_peek(key, store.app_setting(key).as_deref());
+        }
+    }
     name_peek_menu();
 }
 

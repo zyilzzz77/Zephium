@@ -9,7 +9,6 @@
   import HomePageRow from "../HomePageRow.svelte";
   import ProxyRows from "../ProxyRows.svelte";
   import { preferences } from "$domain/preferences";
-  import { IS_WINDOWS } from "$shared/platform";
   import SettingsGroup from "$shared/ui/SettingsGroup";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
@@ -63,9 +62,6 @@
   />{#if preferences.value("tabs.startup") === "pages"}<StartupPages />{/if}<HomePageRow
   /></SettingsGroup
 >
-{#if IS_WINDOWS}<SettingsGroup title={m.peek_title()}
-    ><PreferenceSelect id="peek.trigger" preference="peek.trigger" /></SettingsGroup
-  >{/if}
 <SettingsGroup title={m.network_group()}><ProxyRows /></SettingsGroup>
 <SettingsGroup title={m.section_languages()}><LanguageRow /></SettingsGroup>
 <SettingsGroup title={m.general_data_group()}>

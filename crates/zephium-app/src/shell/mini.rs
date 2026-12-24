@@ -156,7 +156,8 @@ impl Shell {
     pub(super) fn open_linked_mini(&mut self, source: ItemId, url: &str) -> bool {
         // A preview's links stay in the preview.
         if let Some(window) = self.peek_showing(source) {
-            return self.navigate_mini(window, url);
+            // One that signs in is waited for, so it is not led away.
+            return !self.native_openers.contains_key(&source) && self.navigate_mini(window, url);
         }
         let Some((profile, space)) = self.mini_origin(source) else {
             return false;
@@ -534,6 +535,9 @@ impl Shell {
                 }
                 crate::MiniAction::OpenInSplit => return self.promote_peek(true),
                 crate::MiniAction::Resize => return self.resize_peek(),
+                crate::MiniAction::Place { frame, settled } => {
+                    return self.place_peek(frame, settled);
+                }
                 crate::MiniAction::KeepOnTop(_) | crate::MiniAction::Unbuilt => {
                     return operation_result(
                         OperationOutcome::Rejected,
@@ -544,7 +548,9 @@ impl Shell {
             }
         }
         match action {
-            crate::MiniAction::OpenInSplit | crate::MiniAction::Resize => operation_result(
+            crate::MiniAction::OpenInSplit
+            | crate::MiniAction::Resize
+            | crate::MiniAction::Place { .. } => operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::UnsupportedCommand,
             ),

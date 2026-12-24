@@ -1949,6 +1949,7 @@ fn open_from(shell: &mut Shell, source: ItemId, address: &str) -> ItemId {
         id: source,
         child,
         foreground: false,
+        signs_in: false,
         adoption: zephium_core::ports::engine::NativeTabAdoption::new(|_| {}),
     }));
     navigate_and_commit(shell, child, address);

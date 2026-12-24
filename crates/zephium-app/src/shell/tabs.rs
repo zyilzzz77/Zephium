@@ -106,6 +106,7 @@ pub(super) struct TabPreferences {
     pub(super) home: Option<String>,
     /// A regular new tab opens this page; none keeps the built-in page.
     pub(super) new_page: Option<url::Url>,
+    pub(super) peek: super::peek::PeekPreferences,
 }
 
 impl Default for TabPreferences {
@@ -125,6 +126,7 @@ impl Default for TabPreferences {
             startup_pages: Vec::new(),
             home: None,
             new_page: None,
+            peek: Default::default(),
         }
     }
 }
@@ -150,6 +152,11 @@ impl TabPreferences {
             "tabs.new-page",
             "tabs.external-position",
             "tabs.archive",
+            "peek.trigger",
+            "peek.logins",
+            "peek.external",
+            "peek.remember",
+            "peek.frame",
         ] {
             if let Some(value) = store.app_setting(key) {
                 preferences.apply(key, &value);
@@ -160,6 +167,7 @@ impl TabPreferences {
 
     /// Takes a validated value; anything else leaves the choice as it was.
     pub(super) fn apply(&mut self, key: &str, value: &str) {
+        self.peek.apply(key, value);
         match (key, value) {
             ("ui.tab-layout", "vertical") => self.tab_layout = TabLayout::Vertical,
             ("ui.tab-layout", "horizontal") => self.tab_layout = TabLayout::Horizontal,
@@ -1038,6 +1046,10 @@ impl Shell {
             }
             return;
         };
+        if let Some(window) = self.peek_showing(child) {
+            let _ = self.close_mini(window);
+            return;
+        }
         if self.item_in_focused_scope(child) {
             if self
                 .windows

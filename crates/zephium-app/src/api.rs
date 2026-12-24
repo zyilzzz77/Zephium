@@ -313,6 +313,12 @@ pub enum SpaceCommand {
 /// Something the toolbar of a mini window asks of its page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MiniAction {
+    /// Floats a link preview at a place in its area. `settled` once the
+    /// person let go of it.
+    Place {
+        frame: zephium_core::layout::PeekFrame,
+        settled: bool,
+    },
     Back,
     Forward,
     Reload,

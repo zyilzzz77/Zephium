@@ -1536,7 +1536,7 @@ impl EngineHost {
                     let auto = clicked
                         && pressed.as_ref().is_some_and(|link| {
                             zephium_core::link_peek::previews(
-                                super::peek::mode(),
+                                super::peek::rules(),
                                 link,
                                 &url,
                                 zephium_core::link_peek::Opening::Window {

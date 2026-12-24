@@ -13,11 +13,11 @@ pub const MAX_LINK_BYTES: usize = 8 * 1024;
 /// What the person chose for links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LinkPeek {
-    /// Links that would open a tab of their own, or that leave the site.
+    /// Links people were sent: those leaving a messaging or mail site.
     #[default]
-    Auto,
-    /// Every link to another page.
-    All,
+    Smart,
+    /// Those, and links on any site that open a tab of their own or leave it.
+    External,
     /// Only from the page's menu.
     Menu,
     Off,
@@ -27,15 +27,60 @@ impl LinkPeek {
     /// The stored preference; anything unknown is the default.
     pub fn parse(value: Option<&str>) -> Self {
         match value {
-            Some("auto-all") => Self::All,
+            Some("external") => Self::External,
             Some("menu") => Self::Menu,
             Some("off") => Self::Off,
-            _ => Self::Auto,
+            _ => Self::Smart,
         }
     }
 
     pub fn automatic(self) -> bool {
-        matches!(self, Self::Auto | Self::All)
+        matches!(self, Self::Smart | Self::External)
+    }
+}
+
+/// What a value the preference once had is called now; none for one it has.
+pub fn renamed_trigger(value: &str) -> Option<&'static str> {
+    match value {
+        "smart" | "external" | "menu" | "off" => None,
+        "auto-all" => Some("external"),
+        _ => Some("smart"),
+    }
+}
+
+/// The choice of links, with what the person changed about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeekRules {
+    pub mode: LinkPeek,
+    /// Links on messaging and mail sites are among them.
+    pub messages: bool,
+    /// Links on a search engine's pages never are.
+    pub skip_search: bool,
+}
+
+impl PeekRules {
+    pub const DEFAULT: Self = Self {
+        mode: LinkPeek::Smart,
+        messages: true,
+        skip_search: true,
+    };
+
+    /// Takes the stored value of a preference; true when it is one of these.
+    pub fn apply(&mut self, key: &str, value: Option<&str>) -> bool {
+        let on = value != Some("false");
+        match key {
+            "peek.trigger" => self.mode = LinkPeek::parse(value),
+            "peek.messages" => self.messages = on,
+            "peek.skip-search" => self.skip_search = on,
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl Default for PeekRules {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -93,17 +138,103 @@ fn site(host: &str) -> String {
     psl::domain_str(&host).map_or_else(|| host.clone(), ToOwned::to_owned)
 }
 
-/// Where a search engine's own hop leads, when the address says so.
+/// Whether `host` is `known` or under it.
+fn under(host: &str, known: &str) -> bool {
+    host == known
+        || host
+            .strip_suffix(known)
+            .is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// Sites, and the paths on them, where people are sent links.
+const MESSAGES: &[(&str, &str)] = &[
+    ("web.whatsapp.com", "/"),
+    ("web.telegram.org", "/"),
+    ("discord.com", "/channels"),
+    ("ptb.discord.com", "/channels"),
+    ("canary.discord.com", "/channels"),
+    ("app.slack.com", "/"),
+    ("messenger.com", "/"),
+    ("facebook.com", "/messages"),
+    ("instagram.com", "/direct"),
+    ("x.com", "/messages"),
+    ("x.com", "/i/chat"),
+    ("twitter.com", "/messages"),
+    ("chat.line.biz", "/"),
+    ("messages.google.com", "/"),
+    ("chat.google.com", "/"),
+    ("teams.microsoft.com", "/"),
+    ("teams.live.com", "/"),
+    ("mail.google.com", "/"),
+    ("outlook.live.com", "/"),
+    ("outlook.office.com", "/"),
+    ("outlook.office365.com", "/"),
+    ("outlook.cloud.microsoft", "/"),
+    ("mail.yahoo.com", "/"),
+    ("mail.proton.me", "/"),
+];
+
+/// Whether `page` is a messaging or mail page.
+pub fn carries_messages(page: &Url) -> bool {
+    let Some(host) = page.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    MESSAGES.iter().any(|(known, path)| {
+        host == *known
+            && (*path == "/"
+                || page
+                    .path()
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    })
+}
+
+/// Search engines whose every page is one of results.
+const SEARCH_HOSTS: &[&str] = &[
+    "bing.com",
+    "duckduckgo.com",
+    "search.brave.com",
+    "search.yahoo.com",
+    "search.yahoo.co.jp",
+    "ecosia.org",
+    "startpage.com",
+    "perplexity.ai",
+    "kagi.com",
+    "baidu.com",
+];
+
+/// Whether `page` is a search engine's: a list of places to go to.
+pub fn searches(page: &Url) -> bool {
+    let Some(host) = page.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let site = site(&host);
+    let google = site.starts_with("google.")
+        && (host == site || host.strip_prefix("www.") == Some(site.as_str()))
+        && matches!(
+            page.path().trim_end_matches('/'),
+            "" | "/search" | "/url" | "/webhp" | "/imgres"
+        );
+    google || site.starts_with("yandex.") || SEARCH_HOSTS.iter().any(|known| under(&host, known))
+}
+
+/// Where a site's own hop leads, when the address says so.
 fn destination(link: &Url) -> Option<Url> {
     let host = link.host_str()?;
     let hop = (site(host).starts_with("google.") && link.path() == "/url")
         || (site(host) == "bing.com" && link.path() == "/ck/a")
-        || (site(host) == "duckduckgo.com" && link.path() == "/l/");
+        || (site(host) == "duckduckgo.com" && link.path() == "/l/")
+        || matches!(
+            host,
+            "l.facebook.com" | "l.instagram.com" | "l.messenger.com"
+        )
+        || under(host, "safelinks.protection.outlook.com");
     if !hop {
         return None;
     }
     link.query_pairs()
-        .filter(|(name, _)| matches!(name.as_ref(), "q" | "url" | "uddg"))
+        .filter(|(name, _)| matches!(name.as_ref(), "q" | "url" | "uddg" | "u"))
         .find_map(|(_, value)| {
             Url::parse(&value)
                 .ok()
@@ -127,8 +258,8 @@ fn leads_from_bing(link: &Url) -> bool {
     link.host_str().is_some_and(|host| site(host) == "bing.com")
 }
 
-/// Hosts that sign people in or take their money, whatever the path.
-const TRUSTED_HANDS: &[&str] = &[
+/// Hosts that sign people in, whatever the path.
+const SIGN_IN_HOSTS: &[&str] = &[
     "accounts.google.com",
     "accounts.youtube.com",
     "myaccount.google.com",
@@ -142,6 +273,9 @@ const TRUSTED_HANDS: &[&str] = &[
     "auth0.com",
     "okta.com",
     "onelogin.com",
+];
+/// Hosts that take people's money.
+const PAY_HOSTS: &[&str] = &[
     "paypal.com",
     "checkout.stripe.com",
     "buy.stripe.com",
@@ -150,13 +284,13 @@ const TRUSTED_HANDS: &[&str] = &[
     "xendit.co",
     "doku.com",
 ];
-/// First labels of hosts kept for signing in or paying.
-const TRUSTED_LABELS: &[&str] = &[
-    "login", "signin", "signup", "auth", "oauth", "sso", "idp", "accounts", "id", "checkout",
-    "pay", "payment", "payments",
+/// First labels of hosts kept for signing in, and for paying.
+const SIGN_IN_LABELS: &[&str] = &[
+    "login", "signin", "signup", "auth", "oauth", "sso", "idp", "accounts",
 ];
+const PAY_LABELS: &[&str] = &["checkout", "pay", "payment", "payments"];
 /// Path parts that do the same on any host.
-const TRUSTED_PARTS: &[&str] = &[
+const SIGN_IN_PARTS: &[&str] = &[
     "oauth",
     "oauth2",
     "authorize",
@@ -172,46 +306,55 @@ const TRUSTED_PARTS: &[&str] = &[
     "saml2",
     "openid",
     "openid-connect",
-    "checkout",
 ];
+const PAY_PARTS: &[&str] = &["checkout"];
+
+fn known_by(url: &Url, hosts: &[&str], labels: &[&str], parts: &[&str]) -> bool {
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let first = host.split('.').next().unwrap_or_default();
+    hosts.iter().any(|known| under(&host, known))
+        || (host.split('.').count() > 2 && labels.contains(&first))
+        || url
+            .path_segments()
+            .into_iter()
+            .flatten()
+            .any(|part| parts.iter().any(|known| part.eq_ignore_ascii_case(known)))
+}
+
+fn signs_in(url: &Url) -> bool {
+    let asks = |name: &str| url.query_pairs().any(|(key, _)| key == name);
+    known_by(url, SIGN_IN_HOSTS, SIGN_IN_LABELS, SIGN_IN_PARTS)
+        || (asks("client_id") && (asks("redirect_uri") || asks("response_type")))
+}
+
+/// Whether a window a page opened is there to sign the person in. Taking
+/// money is not: that keeps a real tab.
+pub fn sign_in_window(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && !known_by(&url, PAY_HOSTS, PAY_LABELS, PAY_PARTS)
+            // `auth` alone is how sites name the door to their providers.
+            && (signs_in(&url) || known_by(&url, &[], &[], &["auth"]))
+    })
+}
 
 /// Whether an address belongs to signing in or paying. Those talk to the page
 /// they came from, or bring the person back to it, so they keep a real tab.
 pub fn signs_in_or_pays(url: &Url) -> bool {
-    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
-        return false;
-    };
-    let on = |known: &str| {
-        host == known
-            || host
-                .strip_suffix(known)
-                .is_some_and(|rest| rest.ends_with('.'))
-    };
-    let labels = host.split('.').count();
-    let first = host.split('.').next().unwrap_or_default();
-    if TRUSTED_HANDS.iter().any(|known| on(known))
-        || (labels > 2 && TRUSTED_LABELS.contains(&first))
-    {
-        return true;
-    }
-    let parts = url.path_segments().into_iter().flatten().any(|part| {
-        TRUSTED_PARTS
-            .iter()
-            .any(|known| part.eq_ignore_ascii_case(known))
-    });
-    let asks = |name: &str| url.query_pairs().any(|(key, _)| key == name);
-    parts || (asks("client_id") && (asks("redirect_uri") || asks("response_type")))
+    signs_in(url) || known_by(url, PAY_HOSTS, PAY_LABELS, PAY_PARTS)
 }
 
 /// Whether a link the person pressed opens in a preview by itself.
 pub fn previews(
-    mode: LinkPeek,
+    rules: PeekRules,
     link: &PressedLink,
     target: &str,
     opening: Opening,
     committed: Option<&str>,
 ) -> bool {
-    if !mode.automatic()
+    if !rules.mode.automatic()
         || !link.plain
         || link.download
         || link.opener
@@ -232,9 +375,14 @@ pub fn previews(
     {
         return false;
     }
+    if carries_messages(&page) {
+        return rules.messages && leaves(&page, &to);
+    }
+    if rules.mode != LinkPeek::External || (rules.skip_search && searches(&page)) {
+        return false;
+    }
     match opening {
         Opening::Window { .. } => true,
-        Opening::Here if mode == LinkPeek::All => !same_page(&page, &to),
         Opening::Here => leaves(&page, &to),
     }
 }
@@ -255,43 +403,201 @@ mod tests {
         }
     }
 
+    fn rules(mode: LinkPeek) -> PeekRules {
+        PeekRules {
+            mode,
+            ..PeekRules::DEFAULT
+        }
+    }
+
     fn opens(mode: LinkPeek, href: &str, opening: Opening) -> bool {
-        previews(mode, &link(href), href, opening, PAGE)
+        previews(rules(mode), &link(href), href, opening, PAGE)
+    }
+
+    fn from(rules: PeekRules, page: &str, href: &str) -> [bool; 2] {
+        [WINDOW, Opening::Here]
+            .map(|opening| previews(rules, &link(href), href, opening, Some(page)))
+    }
+
+    #[test]
+    fn links_on_a_search_engines_pages_open_as_ever() {
+        let out = "https://other.org/";
+        for page in [
+            "https://www.google.com/search?q=x",
+            "https://www.google.co.id/search?q=x&udm=2",
+            "https://google.com/",
+            "https://www.google.com/url?q=x",
+            "https://www.bing.com/search?q=x",
+            "https://duckduckgo.com/?q=x",
+            "https://html.duckduckgo.com/html/?q=x",
+            "https://search.brave.com/search?q=x",
+            "https://search.yahoo.com/search?p=x",
+            "https://id.search.yahoo.com/search?p=x",
+            "https://yandex.ru/search/?text=x",
+            "https://yandex.com/search/?text=x",
+            "https://www.ecosia.org/search?q=x",
+            "https://www.startpage.com/do/search",
+            "https://www.perplexity.ai/search/x",
+            "https://kagi.com/search?q=x",
+            "https://www.baidu.com/s?wd=x",
+        ] {
+            for mode in [LinkPeek::Smart, LinkPeek::External] {
+                assert_eq!(from(rules(mode), page, out), [false; 2], "{page}");
+            }
+            let asked = PeekRules {
+                skip_search: false,
+                ..rules(LinkPeek::External)
+            };
+            assert_eq!(from(asked, page, out), [true; 2], "{page}");
+        }
+        for page in [
+            "https://news.google.com/",
+            "https://notbing.com/",
+            "https://google.evil.test/search?q=x",
+        ] {
+            assert_eq!(from(rules(LinkPeek::External), page, out), [true; 2]);
+        }
+    }
+
+    #[test]
+    fn links_people_were_sent_are_previewed() {
+        for (page, href) in [
+            ("https://web.whatsapp.com/", "https://other.org/a"),
+            ("https://web.telegram.org/k/#1", "https://other.org/a"),
+            ("https://discord.com/channels/1/2", "https://other.org/a"),
+            ("https://app.slack.com/client/T/C", "https://other.org/a"),
+            (
+                "https://mail.google.com/mail/u/0/#inbox/x",
+                "https://www.google.com/url?q=https://other.org/&source=gmail",
+            ),
+            (
+                "https://outlook.live.com/mail/0/",
+                "https://nam01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fother.org",
+            ),
+            ("https://outlook.office.com/mail/", "https://other.org/a"),
+            (
+                "https://www.instagram.com/direct/t/1/",
+                "https://l.instagram.com/?u=https%3A%2F%2Fother.org%2F",
+            ),
+            ("https://x.com/messages/1", "https://t.co/abc"),
+        ] {
+            assert_eq!(from(PeekRules::DEFAULT, page, href), [true; 2], "{page}");
+            for mode in [LinkPeek::Menu, LinkPeek::Off] {
+                assert_eq!(from(rules(mode), page, href), [false; 2], "{page}");
+            }
+            for mode in [LinkPeek::Smart, LinkPeek::External] {
+                let without = PeekRules {
+                    messages: false,
+                    ..rules(mode)
+                };
+                assert_eq!(from(without, page, href), [false; 2], "{page}");
+            }
+        }
+        // The site's own pages, signing in, and the rest of such a site.
+        for (page, href) in [
+            (
+                "https://app.slack.com/client/T",
+                "https://a.slack.com/files/1",
+            ),
+            ("https://web.whatsapp.com/", "https://accounts.google.com/x"),
+            (
+                "https://www.instagram.com/direct/t/1/",
+                "https://l.instagram.com/?u=https%3A%2F%2Faccounts.google.com%2Fx",
+            ),
+            ("https://x.com/home", "https://t.co/abc"),
+            ("https://x.com/messagesx", "https://t.co/abc"),
+            ("https://web.whatsapp.com.evil.test/", "https://other.org/"),
+            ("https://news.test/", "https://other.org/"),
+        ] {
+            assert_eq!(from(PeekRules::DEFAULT, page, href), [false; 2], "{page}");
+        }
+    }
+
+    #[test]
+    fn only_windows_that_sign_in_count_as_such() {
+        for yes in [
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=1",
+            "https://github.com/login/oauth/authorize",
+            "https://app.firebaseapp.com/__/auth/handler?apiKey=1",
+            "https://site.test/auth/google",
+        ] {
+            assert!(sign_in_window(yes), "{yes}");
+        }
+        for no in [
+            "https://www.paypal.com/signin",
+            "https://shop.org/checkout/login",
+            "https://site.test/author/x",
+            "https://site.test/share",
+            "about:blank",
+            "javascript:login()",
+            "",
+        ] {
+            assert!(!sign_in_window(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn each_preference_changes_its_own_rule() {
+        let mut rules = PeekRules::DEFAULT;
+        assert!(rules.apply("peek.trigger", Some("external")));
+        assert!(rules.apply("peek.messages", Some("false")));
+        assert!(rules.apply("peek.skip-search", Some("false")));
+        assert!(!rules.apply("peek.logins", Some("false")));
+        assert_eq!(
+            rules,
+            PeekRules {
+                mode: LinkPeek::External,
+                messages: false,
+                skip_search: false,
+            }
+        );
+        for key in ["peek.trigger", "peek.messages", "peek.skip-search"] {
+            assert!(rules.apply(key, None));
+        }
+        assert_eq!(rules, PeekRules::DEFAULT);
     }
 
     #[test]
     fn links_to_a_new_tab_or_another_site_are_previewed() {
         for href in ["https://www.example.com/c", "https://other.org/"] {
-            assert!(opens(LinkPeek::Auto, href, WINDOW), "{href}");
+            assert!(opens(LinkPeek::External, href, WINDOW), "{href}");
         }
-        assert!(opens(LinkPeek::Auto, "https://other.org/x", Opening::Here));
+        assert!(opens(
+            LinkPeek::External,
+            "https://other.org/x",
+            Opening::Here
+        ));
         for same in ["https://www.example.com/c", "https://docs.example.com/"] {
-            assert!(!opens(LinkPeek::Auto, same, Opening::Here), "{same}");
-            assert!(opens(LinkPeek::All, same, Opening::Here), "{same}");
+            assert!(!opens(LinkPeek::External, same, Opening::Here), "{same}");
+            assert!(!opens(LinkPeek::Smart, same, WINDOW), "{same}");
         }
         // Sites under one public ending are strangers to each other.
         let page = Some("https://one.github.io/");
         let to = "https://two.github.io/";
-        assert!(previews(LinkPeek::Auto, &link(to), to, Opening::Here, page));
+        assert!(previews(
+            rules(LinkPeek::External),
+            &link(to),
+            to,
+            Opening::Here,
+            page
+        ));
     }
 
     #[test]
     fn a_search_engines_hop_counts_as_where_it_leads() {
+        let all = PeekRules {
+            skip_search: false,
+            ..rules(LinkPeek::External)
+        };
         let google = Some("https://www.google.co.id/search?q=x");
         let hop = |to: &str| {
             let href = format!("https://www.google.co.id/url?sa=t&url={to}");
-            previews(LinkPeek::Auto, &link(&href), &href, Opening::Here, google)
+            previews(all, &link(&href), &href, Opening::Here, google)
         };
         assert!(hop("https%3A%2F%2Fother.org%2F"));
         assert!(!hop("https%3A%2F%2Faccounts.google.com%2Fx"));
         let own = "https://www.google.co.id/search?q=y";
-        assert!(!previews(
-            LinkPeek::Auto,
-            &link(own),
-            own,
-            Opening::Here,
-            google
-        ));
+        assert!(!previews(all, &link(own), own, Opening::Here, google));
     }
 
     #[test]
@@ -307,13 +613,13 @@ mod tests {
             "https://shop.org/checkout",
             "https://auth.any.org/",
         ] {
-            assert!(!opens(LinkPeek::Auto, href, WINDOW), "{href}");
-            assert!(!opens(LinkPeek::All, href, Opening::Here), "{href}");
+            assert!(!opens(LinkPeek::External, href, WINDOW), "{href}");
+            assert!(!opens(LinkPeek::External, href, Opening::Here), "{href}");
         }
         // Nor does anything on such a page open over it.
         let to = "https://other.org/";
         assert!(!previews(
-            LinkPeek::All,
+            rules(LinkPeek::External),
             &link(to),
             to,
             WINDOW,
@@ -322,9 +628,10 @@ mod tests {
         for ordinary in [
             "https://notpaypal.com/",
             "https://id.org/",
+            "https://id.wikipedia.org/wiki/Kopi",
             "https://a.org/logins",
         ] {
-            assert!(opens(LinkPeek::Auto, ordinary, WINDOW), "{ordinary}");
+            assert!(opens(LinkPeek::External, ordinary, WINDOW), "{ordinary}");
         }
     }
 
@@ -334,14 +641,18 @@ mod tests {
         let ask = |change: fn(&mut PressedLink)| {
             let mut link = link(to);
             change(&mut link);
-            previews(LinkPeek::All, &link, to, WINDOW, PAGE)
+            previews(rules(LinkPeek::External), &link, to, WINDOW, PAGE)
         };
         assert!(ask(|_| {}));
         assert!(!ask(|link| link.plain = false));
         assert!(!ask(|link| link.download = true));
         assert!(!ask(|link| link.opener = true));
         assert!(!ask(|link| link.href = "https://else.org/".into()));
-        assert!(!opens(LinkPeek::All, to, Opening::Window { sized: true }));
+        assert!(!opens(
+            LinkPeek::External,
+            to,
+            Opening::Window { sized: true }
+        ));
         for mode in [LinkPeek::Menu, LinkPeek::Off] {
             assert!(!opens(mode, to, WINDOW));
         }
@@ -369,17 +680,26 @@ mod tests {
             "",
         ] {
             assert!(previewable(no, PAGE).is_none(), "{no}");
-            assert!(!opens(LinkPeek::All, no, WINDOW), "{no}");
+            assert!(!opens(LinkPeek::External, no, WINDOW), "{no}");
         }
     }
 
     #[test]
-    fn unknown_choices_are_the_default() {
-        assert_eq!(LinkPeek::parse(Some("menu")), LinkPeek::Menu);
-        assert_eq!(LinkPeek::parse(Some("off")), LinkPeek::Off);
-        assert_eq!(LinkPeek::parse(Some("auto-all")), LinkPeek::All);
-        for old in [None, Some("shift"), Some("alt"), Some("")] {
-            assert_eq!(LinkPeek::parse(old), LinkPeek::Auto);
+    fn unknown_choices_are_the_default_and_old_ones_have_a_new_name() {
+        for (now, mode) in [
+            ("smart", LinkPeek::Smart),
+            ("external", LinkPeek::External),
+            ("menu", LinkPeek::Menu),
+            ("off", LinkPeek::Off),
+        ] {
+            assert_eq!(LinkPeek::parse(Some(now)), mode);
+            assert_eq!(renamed_trigger(now), None);
         }
+        assert_eq!(renamed_trigger("auto-all"), Some("external"));
+        for old in ["auto", "shift", "alt", ""] {
+            assert_eq!(LinkPeek::parse(Some(old)), LinkPeek::Smart);
+            assert_eq!(renamed_trigger(old), Some("smart"));
+        }
+        assert_eq!(LinkPeek::parse(None), LinkPeek::Smart);
     }
 }

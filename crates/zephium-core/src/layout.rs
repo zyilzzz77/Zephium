@@ -278,11 +278,72 @@ pub const PEEK_BAR_HEIGHT: f64 = 44.0;
 pub const PEEK_PAGE_INSET: f64 = 6.0;
 /// The least room left around the card, for the page beneath to show in.
 const PEEK_MARGIN: f64 = 16.0;
-/// Below these the card takes all the room there is, less the margin.
-const PEEK_MIN: Size = Size {
+/// The least a card opens at, room allowing, before the person sizes it.
+const PEEK_OPENING: Size = Size {
     width: 480.0,
     height: 360.0,
 };
+/// The least the person can make it.
+pub const PEEK_MIN: Size = Size {
+    width: 360.0,
+    height: 280.0,
+};
+
+/// Where the person put a link preview's card, from the corner of the pages
+/// it lies over, and how large they made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeekFrame {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl PeekFrame {
+    const MOST: i32 = 16_384;
+
+    /// None for what is not a place on any screen.
+    pub fn new(x: i32, y: i32, width: i32, height: i32) -> Option<Self> {
+        let on = 0..=Self::MOST;
+        let real = [x, y].iter().all(|at| on.contains(at))
+            && [width, height]
+                .iter()
+                .all(|side| (1..=Self::MOST).contains(side));
+        real.then_some(Self {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    /// As stored: four plain numbers.
+    pub fn parse(value: &str) -> Option<Self> {
+        let mut parts = value.split(',').map(|part| part.parse::<i32>().ok());
+        let mut next = || parts.next().flatten();
+        let frame = Self::new(next()?, next()?, next()?, next()?)?;
+        (frame.to_string() == value).then_some(frame)
+    }
+
+    /// Within `area`, whole: its bar and every edge stay in reach.
+    fn card(self, area: Rect) -> Rect {
+        let side = |wanted: i32, least: f64, whole: f64| f64::from(wanted).max(least).min(whole);
+        let width = side(self.width, PEEK_MIN.width, area.width);
+        let height = side(self.height, PEEK_MIN.height, area.height);
+        Rect::new(
+            area.x + f64::from(self.x).min(area.width - width).max(0.0),
+            area.y + f64::from(self.y).min(area.height - height).max(0.0),
+            width,
+            height,
+        )
+    }
+}
+
+impl std::fmt::Display for PeekFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{},{},{},{}", self.x, self.y, self.width, self.height)
+    }
+}
 
 /// Where a link preview lies: its card and, inside it, its page.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -293,44 +354,41 @@ pub struct PeekLayout {
     pub page: Rect,
 }
 
-/// Centres a preview over the pages in `area`, or fills it when `expanded`.
-/// None when they leave no room for one.
-pub fn peek(area: Rect, expanded: bool) -> Option<PeekLayout> {
-    let inset = if expanded { 0.0 } else { PEEK_PAGE_INSET };
+/// The card a preview floats in: where the person put it, else centred.
+pub fn peek_card(area: Rect, frame: Option<PeekFrame>) -> Rect {
+    if let Some(frame) = frame {
+        return frame.card(area);
+    }
     let side = |whole: f64, share: f64, least: f64| {
         let most = whole - 2.0 * PEEK_MARGIN;
         (whole * share).max(least).min(most).round()
     };
-    let (width, height) = if expanded {
-        (area.width, area.height)
+    let width = side(area.width, 0.82, PEEK_OPENING.width);
+    let height = side(area.height, 0.84, PEEK_OPENING.height);
+    Rect::new(
+        (area.x + (area.width - width) / 2.0).round(),
+        (area.y + (area.height - height) / 2.0).round(),
+        width,
+        height,
+    )
+}
+
+/// Lays a preview over the pages in `area`, or fills it when `expanded`.
+/// None when they leave no room for one.
+pub fn peek(area: Rect, expanded: bool, frame: Option<PeekFrame>) -> Option<PeekLayout> {
+    let inset = if expanded { 0.0 } else { PEEK_PAGE_INSET };
+    let card = if expanded {
+        area
     } else {
-        (
-            side(area.width, 0.82, PEEK_MIN.width),
-            side(area.height, 0.84, PEEK_MIN.height),
-        )
+        peek_card(area, frame)
     };
     let page = Rect::new(
-        0.0,
-        0.0,
-        width - 2.0 * inset,
-        height - PEEK_BAR_HEIGHT - inset,
+        card.x + inset,
+        card.y + PEEK_BAR_HEIGHT,
+        card.width - 2.0 * inset,
+        card.height - PEEK_BAR_HEIGHT - inset,
     );
-    if !(page.width >= 160.0 && page.height >= 120.0) {
-        return None;
-    }
-    let (x, y) = if expanded {
-        (area.x, area.y)
-    } else {
-        (
-            (area.x + (area.width - width) / 2.0).round(),
-            (area.y + (area.height - height) / 2.0).round(),
-        )
-    };
-    Some(PeekLayout {
-        area,
-        card: Rect::new(x, y, width, height),
-        page: Rect::new(x + inset, y + PEEK_BAR_HEIGHT, page.width, page.height),
-    })
+    (page.width >= 160.0 && page.height >= 120.0).then_some(PeekLayout { area, card, page })
 }
 
 #[cfg(test)]
@@ -338,11 +396,11 @@ mod tests {
     #[test]
     fn a_preview_is_centred_over_the_pages_and_shrinks_with_them() {
         let area = Rect::new(240.0, 8.0, 1000.0, 800.0);
-        let wide = peek(area, false).unwrap();
+        let wide = peek(area, false, None).unwrap();
         assert_eq!((wide.card.width, wide.card.height), (820.0, 672.0));
         assert_eq!(wide.card.x - area.x, 90.0);
         assert_eq!(wide.page.y, wide.card.y + PEEK_BAR_HEIGHT);
-        let small = peek(Rect::new(0.0, 0.0, 420.0, 340.0), false).unwrap();
+        let small = peek(Rect::new(0.0, 0.0, 420.0, 340.0), false, None).unwrap();
         assert_eq!((small.card.width, small.card.height), (388.0, 308.0));
         for layout in [wide, small] {
             assert!(layout.page.x >= layout.card.x);
@@ -350,10 +408,10 @@ mod tests {
             assert!(layout.page.y + layout.page.height <= layout.card.y + layout.card.height);
             assert!(layout.card.x >= layout.area.x && layout.card.y >= layout.area.y);
         }
-        assert_eq!(peek(Rect::new(0.0, 0.0, 150.0, 100.0), false), None);
-        assert_eq!(peek(Rect::new(0.0, 0.0, f64::NAN, 100.0), true), None);
+        assert_eq!(peek(Rect::new(0.0, 0.0, 150.0, 100.0), false, None), None);
+        assert_eq!(peek(Rect::new(0.0, 0.0, f64::NAN, 100.0), true, None), None);
         // Filled, only its bar is left of the chrome over the pages.
-        let full = peek(area, true).unwrap();
+        let full = peek(area, true, None).unwrap();
         assert_eq!(full.card, area);
         assert_eq!(
             full.page,
@@ -367,6 +425,60 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_preview_stays_whole_where_the_person_put_it() {
+        let area = Rect::new(240.0, 8.0, 1000.0, 800.0);
+        let card = |x, y, w, h, area| {
+            let frame = PeekFrame::new(x, y, w, h);
+            assert!(frame.is_some());
+            peek(area, false, frame).unwrap().card
+        };
+        assert_eq!(
+            card(30, 40, 500, 400, area),
+            Rect::new(270.0, 48.0, 500.0, 400.0)
+        );
+        // Past an edge it comes back in; too small or large it is held.
+        assert_eq!(
+            card(900, 790, 500, 400, area),
+            Rect::new(740.0, 408.0, 500.0, 400.0)
+        );
+        assert_eq!(
+            card(0, 0, 10, 10, area),
+            Rect::new(240.0, 8.0, 360.0, 280.0)
+        );
+        assert_eq!(card(50, 50, 9000, 9000, area), area);
+        // The same choice in a smaller window, down to one below the least.
+        let small = Rect::new(0.0, 0.0, 400.0, 300.0);
+        assert_eq!(
+            card(300, 200, 380, 290, small),
+            Rect::new(20.0, 10.0, 380.0, 290.0)
+        );
+        let tiny = Rect::new(0.0, 0.0, 300.0, 200.0);
+        assert_eq!(card(300, 200, 380, 290, tiny), tiny);
+        // Filled, it keeps no trace of it.
+        let filled = peek(area, true, PeekFrame::new(1, 1, 400, 300)).unwrap();
+        assert_eq!(filled.card, area);
+    }
+
+    #[test]
+    fn only_a_place_as_it_is_written_is_read_back() {
+        let frame = PeekFrame::new(1, 2, 640, 480).unwrap();
+        assert_eq!(PeekFrame::parse(&frame.to_string()), Some(frame));
+        for bad in [
+            "",
+            "1,2,3",
+            "1,2,640,480,5",
+            "-1,2,640,480",
+            "01,2,640,480",
+            "1,2,0,480",
+            "1,2,640,99999",
+            "1, 2,640,480",
+            "a,b,c,d",
+        ] {
+            assert_eq!(PeekFrame::parse(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn the_sidebar_clamp_admits_the_rail_and_rejects_nonsense() {

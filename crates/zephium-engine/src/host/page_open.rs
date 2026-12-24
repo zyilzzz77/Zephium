@@ -255,6 +255,7 @@ impl EngineHost {
                 id: source,
                 child,
                 foreground,
+                signs_in: zephium_core::link_peek::sign_in_window(url),
                 adoption,
             },
         );
