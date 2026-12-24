@@ -1,7 +1,8 @@
 // Host-owned smooth wheel scrolling for page views. A mouse-wheel notch moves
-// a little less than Chromium's default step and eases out, as Firefox and Zen
-// do. The person's settings replace the marked null and may change while the
-// page is open. Everything uncertain stays native: trackpads, high-resolution
+// a little less than Chromium's default step on a spring, as Firefox and Zen
+// do: it sets off gently, and the next notch carries on at the speed it finds.
+// The person's settings replace the marked null and may change while the page
+// is open. Everything uncertain stays native: trackpads, high-resolution
 // wheels, horizontal and zoom gestures, snapping scrollers, and pages that
 // handle the wheel themselves (they call preventDefault first).
 (function () {
@@ -16,6 +17,10 @@
   var GESTURE_MS = 200;
   var MAX_FRAME_MS = 33;
   var STOP_PX = 0.4;
+  // A critically damped spring is halfway after 1.68 of its time constants and
+  // plain easing after 0.69 of its own: this keeps that moment where the
+  // setting puts it. At the default it is Zen's spring, a constant of 600.
+  var SPRING = 2.4;
 
   var apply = Reflect.apply;
   var getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -204,7 +209,8 @@
     }
     if (lastTime && time > lastTime) frameMs = Math.min(MAX_FRAME_MS, time - lastTime);
     lastTime = time;
-    var alpha = 1 - Math.exp(-frameMs / easeMs);
+    var omega = SPRING / easeMs;
+    var decay = Math.exp(-omega * frameMs);
     states.forEach(function (state, el) {
       if (Math.abs(readTop(el) - state.last) > 2) {
         // Something else moved it (scrollbar, keyboard, page or browser code).
@@ -214,8 +220,13 @@
       }
       state.target = Math.min(maxTop(el), Math.max(0, state.target));
       // The exact position is kept here: the element rounds to whole device
-      // pixels, which would swallow the last short steps.
-      state.at += (state.target - state.at) * alpha;
+      // pixels, which would swallow the last short steps. No faster than the
+      // spring itself would go from here, or it would shoot past the target.
+      var away = state.at - state.target;
+      var most = omega * Math.abs(away);
+      var pull = Math.min(most, Math.max(-most, state.speed)) + omega * away;
+      state.at = state.target + (away + pull * frameMs) * decay;
+      state.speed = (pull - omega * (away + pull * frameMs)) * decay;
       var done = Math.abs(state.target - state.at) <= STOP_PX;
       if (done) state.at = state.target;
       writeTop(el, state.at);
@@ -255,7 +266,7 @@
         if (room <= 0.5) continue;
         var step = Math.sign(remaining) * Math.min(Math.abs(remaining), room);
         if (state) state.target = from + step;
-        else states.set(el, { target: from + step, at: from, last: from });
+        else states.set(el, { target: from + step, at: from, last: from, speed: 0 });
         remaining -= step;
         consumed = true;
       }

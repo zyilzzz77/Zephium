@@ -6,6 +6,7 @@ vi.mock("$shared/platform", async (original) => ({
   IS_WINDOWS: true,
 }));
 import {
+  advanceScroll,
   configureSmoothScroll,
   easeMs,
   smoothScroll,
@@ -74,6 +75,52 @@ test("85% is a 98 ms time constant, and the interface shares the page's curve", 
   const script = inject("smoothScrollRuntime");
   expect(script).toContain("easeMs = 30 + 80 * (intensity / 100)");
   expect(script).toContain("var WHEEL_SPEED = 0.55;");
+});
+
+/** How far each frame moves, for notches of 55 px landing at `notches` ms. */
+function speeds(notches: number[], frame: number, ease = easeMs(85)): number[] {
+  const spring = { at: 0, speed: 0 };
+  const moved: number[] = [];
+  for (let time = 0; time < 1500; time += frame) {
+    const target = 55 * notches.filter((notch) => notch <= time).length;
+    const from = spring.at;
+    advanceScroll(spring, target, frame, ease);
+    expect(spring.at).toBeLessThanOrEqual(target);
+    moved.push(spring.at - from);
+  }
+  expect(spring.at).toBeCloseTo(55 * notches.length, 1);
+  return moved;
+}
+
+test("a notch sets off gently and the next one keeps the speed it finds", () => {
+  expect(inject("smoothScrollRuntime")).toContain("var SPRING = 2.4;");
+  const alone = speeds([0], 7);
+  const peak = Math.max(...alone);
+  expect(alone[0]).toBeLessThan(peak / 3);
+  // Three notches in a row never jolt: easing alone leapt by a whole peak.
+  const turning = speeds([0, 60, 120], 7);
+  const jolts = turning.slice(1).map((moved, index) => Math.abs(moved - turning[index]!));
+  expect(Math.max(...jolts)).toBeLessThan(peak / 2);
+  expect(Math.min(...turning.slice(2, 20))).toBeGreaterThan(peak / 2);
+});
+
+test("the spring lands at the same place at any frame rate, and turns back cleanly", () => {
+  const after = (frame: number) => {
+    const spring = { at: 0, speed: 0 };
+    for (let left = 84; left > 0; left -= frame) advanceScroll(spring, 55, frame, 98);
+    return spring.at;
+  };
+  expect(after(7)).toBeCloseTo(after(21), 6);
+  expect(after(7)).toBeCloseTo(after(42), 6);
+  const spring = { at: 0, speed: 0 };
+  for (let step = 0; step < 6; step += 1) advanceScroll(spring, 55, 7, 98);
+  let lowest = spring.at;
+  for (let step = 0; step < 200; step += 1) {
+    advanceScroll(spring, 0, 7, 98);
+    lowest = Math.min(lowest, spring.at);
+  }
+  expect(lowest).toBeGreaterThanOrEqual(0);
+  expect(spring.at).toBeCloseTo(0, 3);
 });
 
 test("a notch eases to 55% of its step without passing it", async () => {

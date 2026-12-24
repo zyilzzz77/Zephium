@@ -19,6 +19,9 @@ const NOTCH = 120;
 const GESTURE_MS = 200;
 const MAX_FRAME_MS = 33;
 const STOP_PX = 0.4;
+/** Halfway at the same moment as easing with the setting's time constant; at the
+ *  default this is Zen's spring, a constant of 600. */
+const SPRING = 2.4;
 const DEFAULT_INTENSITY = 85;
 
 let settings: SmoothScrollSettings = {
@@ -33,6 +36,23 @@ const systemReduces = window.matchMedia("(prefers-reduced-motion: reduce)");
 export function easeMs(intensity: number): number {
   const known = intensity >= 0 && intensity <= 100 ? intensity : DEFAULT_INTENSITY;
   return 30 + 80 * (known / 100);
+}
+
+type Spring = { at: number; speed: number };
+
+/**
+ * Moves `spring` on towards `target` by `elapsed` milliseconds, in place: a
+ * critically damped spring, exact at any frame rate. It sets off gently, keeps
+ * the speed a new notch finds it at, and never passes the target.
+ */
+export function advanceScroll(spring: Spring, target: number, elapsed: number, ease: number) {
+  const omega = SPRING / ease;
+  const decay = Math.exp(-omega * elapsed);
+  const away = spring.at - target;
+  const most = omega * Math.abs(away);
+  const pull = Math.min(most, Math.max(-most, spring.speed)) + omega * away;
+  spring.at = target + (away + pull * elapsed) * decay;
+  spring.speed = (pull - omega * (away + pull * elapsed)) * decay;
 }
 
 /** The settings every smooth scroller of this window follows from now on. */
@@ -73,7 +93,7 @@ export function wholeNotches(legacy: number, scale: number): boolean {
 /** Svelte action: `use:smoothScroll` on the element that scrolls. */
 export function smoothScroll(host: HTMLElement) {
   if (!IS_WINDOWS) return {};
-  const moves = new Map<Element, { target: number; at: number; last: number }>();
+  const moves = new Map<Element, Spring & { target: number; last: number }>();
   let frame = 0;
   let lastTime = 0;
   let frameMs = 1000 / 60;
@@ -92,7 +112,6 @@ export function smoothScroll(host: HTMLElement) {
     if (!eases()) return stop();
     if (lastTime && time > lastTime) frameMs = Math.min(MAX_FRAME_MS, time - lastTime);
     lastTime = time;
-    const alpha = 1 - Math.exp(-frameMs / easeMs(settings.intensity));
     for (const [element, move] of moves) {
       // The scrollbar, the keyboard or the app moved it: hand control back.
       if (!element.isConnected || Math.abs(element.scrollTop - move.last) > 2) {
@@ -100,7 +119,7 @@ export function smoothScroll(host: HTMLElement) {
         continue;
       }
       move.target = Math.min(limit(element), Math.max(0, move.target));
-      move.at += (move.target - move.at) * alpha;
+      advanceScroll(move, move.target, frameMs, easeMs(settings.intensity));
       const done = Math.abs(move.target - move.at) <= STOP_PX;
       if (done) move.at = move.target;
       element.scrollTo({ top: move.at, behavior: "instant" });
@@ -138,7 +157,7 @@ export function smoothScroll(host: HTMLElement) {
       if (room <= 0.5) continue;
       const step = Math.sign(remaining) * Math.min(Math.abs(remaining), room);
       if (move) move.target = from + step;
-      else moves.set(element, { target: from + step, at: from, last: from });
+      else moves.set(element, { target: from + step, at: from, last: from, speed: 0 });
       remaining -= step;
       consumed = true;
     }
