@@ -23,6 +23,13 @@ impl Shell {
         // HMR, crash recovery); state and native surfaces must not be rebuilt.
         if self.windows.focused().is_some() {
             self.peek_sidebar(false, false);
+            // The new chrome knows of no preview, and may not listen yet if
+            // told of one: its page is kept as a tab.
+            if let Some(window) = self.peek_window() {
+                if !self.shelve_peek(window) {
+                    let _ = self.close_mini(window);
+                }
+            }
             let _ = self.relayout();
             self.forget_delivered_icons(zephium_ipc::IconSurface::Chrome);
             self.forget_offered_items();

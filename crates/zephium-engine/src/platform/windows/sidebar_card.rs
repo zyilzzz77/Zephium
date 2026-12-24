@@ -14,12 +14,13 @@ use windows::core::HSTRING;
 use windows::Foundation::TimeSpan;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetWindowRgn, MapWindowPoints,
-    OffsetRgn, SetRectRgn, SetWindowRgn, RGN_DIFF, RGN_ERROR, RGN_OR,
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetRegionData, GetWindowRgn,
+    MapWindowPoints, OffsetRgn, SetRectRgn, SetWindowRgn, HRGN, RGN_DIFF, RGN_ERROR, RGN_OR,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetWindow, GetWindowRect, IsWindow, IsWindowVisible, SetWindowPos, GW_CHILD,
-    GW_HWNDNEXT, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
+    SetWindowPos, GWL_STYLE, GW_CHILD, GW_HWNDNEXT, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, WS_VISIBLE,
 };
 use windows::UI::Color;
 use windows::UI::Composition::{ContainerVisual, DropShadow, SpriteVisual};
@@ -79,14 +80,107 @@ pub(super) fn is_on_top(parent: HWND, chrome: HWND) -> bool {
     unsafe { GetWindow(parent, GW_CHILD) }.ok() == Some(chrome)
 }
 
-/// Cuts `chrome` to each rounded rectangle in `cards`, and to whatever of
-/// `parent`'s `client` area its other windows leave bare: the chrome round
-/// the pages stays in view, and the cards come over the page alone.
+/// Where `window` lies in `parent`'s client area now, when it is shown there.
+/// Its own state is read, not `parent`'s: a window put away keeps its layout.
+pub(super) fn shown_rect(parent: HWND, window: HWND) -> Option<PixelRect> {
+    // SAFETY: a plain read of any handle value; a dead one answers zero.
+    let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32;
+    if style & WS_VISIBLE.0 == 0 {
+        return None;
+    }
+    rect_in(parent, window)
+}
+
+fn rect_in(parent: HWND, window: HWND) -> Option<PixelRect> {
+    let mut bounds = RECT::default();
+    // SAFETY: the rectangle and the points are writable and outlive the calls.
+    unsafe { GetWindowRect(window, &mut bounds) }.ok()?;
+    let mut corners = [
+        POINT {
+            x: bounds.left,
+            y: bounds.top,
+        },
+        POINT {
+            x: bounds.right,
+            y: bounds.bottom,
+        },
+    ];
+    // SAFETY: as above.
+    unsafe { MapWindowPoints(None, Some(parent), &mut corners) };
+    let [from, to] = corners;
+    Some((from.x, from.y, to.x - from.x, to.y - from.y))
+}
+
+/// The shape `window` is cut to, to be compared; empty for a whole window.
+pub(super) fn shape_of(window: HWND) -> Vec<u32> {
+    let mut shape = Vec::new();
+    // SAFETY: the region is made and deleted here, and the buffer is as long
+    // as its data was said to be.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if GetWindowRgn(window, region) != RGN_ERROR {
+            let size = GetRegionData(region, 0, None);
+            shape.resize(size.div_ceil(4) as usize, 0);
+            let _ = GetRegionData(region, size, Some(shape.as_mut_ptr().cast()));
+        }
+        let _ = DeleteObject(region.into());
+    }
+    shape
+}
+
+/// Takes `window`'s own shape, where it lies in `parent`, out of `region`. A
+/// page is rounded by its window region, so the chrome shows in its corners
+/// as it does beneath it. `piece` is a region to work in.
+fn take_out(region: HRGN, piece: HRGN, parent: HWND, window: HWND) {
+    let Some((x, y, width, height)) = rect_in(parent, window) else {
+        return;
+    };
+    // SAFETY: both regions are the caller's own, live GDI objects.
+    unsafe {
+        if GetWindowRgn(window, piece) == RGN_ERROR {
+            let _ = SetRectRgn(piece, 0, 0, width, height);
+        }
+        let _ = OffsetRgn(piece, x, y);
+        let _ = CombineRgn(Some(region), Some(region), Some(piece), RGN_DIFF);
+    }
+}
+
+/// Adds a rectangle, rounded by `diameter`, to `region`.
+fn put_in(region: HRGN, ((x, y, width, height), diameter): (PixelRect, i32)) {
+    let (right, bottom) = (x.saturating_add(width), y.saturating_add(height));
+    // SAFETY: the region made here is deleted here.
+    unsafe {
+        let shape = if diameter > 1 {
+            let (right, bottom) = (right.saturating_add(1), bottom.saturating_add(1));
+            CreateRoundRectRgn(x, y, right, bottom, diameter, diameter)
+        } else {
+            CreateRectRgn(x, y, right, bottom)
+        };
+        if !shape.0.is_null() {
+            let _ = CombineRgn(Some(region), Some(region), Some(shape), RGN_OR);
+            let _ = DeleteObject(shape.into());
+        }
+    }
+}
+
+/// What the raised chrome is cut to, from the bottom up.
+pub(super) struct Layers<'a> {
+    /// The ground of a link preview: the chrome's own over all the pages.
+    pub ground: &'a [(PixelRect, i32)],
+    /// The previews' page windows, which show through that ground.
+    pub previews: &'a [HWND],
+    /// What lies over the pages and the previews alike.
+    pub cards: &'a [(PixelRect, i32)],
+}
+
+/// Cuts `chrome` to `layers`, and to whatever of `parent`'s `client` area its
+/// other windows leave bare: the chrome round the pages stays in view, and
+/// the layers come over the pages alone.
 pub(super) fn clip_chrome(
     parent: HWND,
     chrome: HWND,
     client: (i32, i32),
-    cards: &[(PixelRect, i32)],
+    layers: &Layers<'_>,
 ) -> bool {
     // SAFETY: every region made here is handed to the window or deleted, and
     // the windows read are `parent`'s live children.
@@ -96,55 +190,29 @@ pub(super) fn clip_chrome(
             return false;
         }
         let piece = CreateRectRgn(0, 0, 0, 0);
-        let mut child = GetWindow(parent, GW_CHILD).ok();
-        while let Some(window) = child {
-            if window != chrome && IsWindowVisible(window).as_bool() && !piece.0.is_null() {
-                let mut bounds = RECT::default();
-                if GetWindowRect(window, &mut bounds).is_ok() {
-                    let mut corners = [
-                        POINT {
-                            x: bounds.left,
-                            y: bounds.top,
-                        },
-                        POINT {
-                            x: bounds.right,
-                            y: bounds.bottom,
-                        },
-                    ];
-                    let _ = MapWindowPoints(None, Some(parent), &mut corners);
-                    // A page is rounded by its own region, so the chrome shows
-                    // in its corners as it does beneath it.
-                    if GetWindowRgn(window, piece) == RGN_ERROR {
-                        let _ = SetRectRgn(
-                            piece,
-                            0,
-                            0,
-                            corners[1].x - corners[0].x,
-                            corners[1].y - corners[0].y,
-                        );
-                    }
-                    let _ = OffsetRgn(piece, corners[0].x, corners[0].y);
-                    let _ = CombineRgn(Some(region), Some(region), Some(piece), RGN_DIFF);
+        if !piece.0.is_null() {
+            let mut child = GetWindow(parent, GW_CHILD).ok();
+            while let Some(window) = child {
+                if window != chrome
+                    && !layers.previews.contains(&window)
+                    && IsWindowVisible(window).as_bool()
+                {
+                    take_out(region, piece, parent, window);
                 }
+                child = GetWindow(window, GW_HWNDNEXT).ok();
             }
-            child = GetWindow(window, GW_HWNDNEXT).ok();
+        }
+        for &ground in layers.ground {
+            put_in(region, ground);
         }
         if !piece.0.is_null() {
+            for &preview in layers.previews {
+                take_out(region, piece, parent, preview);
+            }
             let _ = DeleteObject(piece.into());
         }
-        for &((x, y, width, height), diameter) in cards {
-            let rounded = CreateRoundRectRgn(
-                x,
-                y,
-                x.saturating_add(width).saturating_add(1),
-                y.saturating_add(height).saturating_add(1),
-                diameter.max(1),
-                diameter.max(1),
-            );
-            if !rounded.0.is_null() {
-                let _ = CombineRgn(Some(region), Some(region), Some(rounded), RGN_OR);
-                let _ = DeleteObject(rounded.into());
-            }
+        for &card in layers.cards {
+            put_in(region, card);
         }
         // The system owns the region only when SetWindowRgn succeeds.
         if SetWindowRgn(chrome, Some(region), true) == 0 {

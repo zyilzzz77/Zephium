@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync, onMount, untrack } from "svelte";
+  import { flushSync, onMount, tick, untrack } from "svelte";
   import {
     Alert02Icon,
     ArrowLeft02Icon,
@@ -17,6 +17,7 @@
   import * as m from "$shared/i18n/messages";
   import { commands, type PeekIntent, type PeekView, type TabView } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
+  import { reducedMotion } from "$shared/lib/motion";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import { acceptMiniTab, hostOf } from "../lib/mini-model";
@@ -27,31 +28,73 @@
     moved,
     placed,
     secure,
-    surroundings,
     tabOf,
     type Hold,
     type Rect,
   } from "../lib/peek-model";
 
   /** The bar and the dimmed ground of a link preview. The previewed page is
-   *  native and lies in the hole the ground leaves; its title and address are
-   *  untrusted and only ever text. */
-  let { onfail }: { onfail: () => void } = $props();
-  const KEY = "peek";
+   *  native: its window is cut out of the ground by native itself, wherever it
+   *  is shown. Its title and address are untrusted and only ever text. */
+  let {
+    front = null,
+    onfail,
+  }: {
+    /** The tab in front, over which a preview lies. */
+    front?: string | null;
+    onfail: () => void;
+  } = $props();
+  /** The whole pages' area, for as long as the preview lies over it. */
+  const GROUND = "peek";
+  /** The same area while the card moves: it hides the page as well. */
+  const COVER = "peek-cover";
   /** The longest the page beneath may keep the preview waiting. */
   const BACKDROP_MS = 450;
   /** The longest native may take to lay the page where it was let go. */
   const SETTLE_MS = 250;
 
+  /**
+   * waiting: read back by native, but not drawn; the page beneath is pictured.
+   * raised: that picture lies over the page, and nothing of it is seen yet.
+   * entering, open, leaving: the card comes, stands and goes.
+   * gone: the chrome is lowered; what was drawn stays until that is done.
+   */
+  type Phase = "waiting" | "raised" | "entering" | "open" | "leaving" | "gone";
+  let phase = $state<Phase>("waiting");
+  /** The preview drawn, which outlives its page while it leaves. */
   let view = $state.raw<PeekView | null>(null);
+  /** The page of `view` is still there: only then does anything answer. */
+  let live = $state(false);
   let tab = $state.raw<TabView | null>(null);
   let backdrop = $state<string | null>(null);
-  /** The picture of the page beneath is there, or will not come in time. */
-  let grounded = $state(false);
   let copied = $state(false);
 
-  let window_ = $derived(view?.mini.window ?? null);
   let layout = $derived(layoutOf(view?.layout));
+
+  /** The step under way, and the preview: what was awaited for an earlier one
+   *  no longer counts. */
+  let step = 0;
+  let opening = 0;
+  let late: ReturnType<typeof setTimeout> | undefined;
+  /** The tab in front as the preview opened. */
+  let over: string | null = null;
+  /** It becomes a tab, which is not to be seen through a card going away. */
+  let kept = false;
+
+  let ground_ = $state<HTMLElement>();
+  let card_ = $state<HTMLElement>();
+  const UNSEEN = { dim: "0", card: "0", scale: "1" };
+  /** How it looks where no phase says so itself: before it comes, as it starts
+   *  to leave, and once it has. */
+  let look = $state.raw(UNSEEN);
+
+  /** How it looks at this moment, also in the middle of a motion. */
+  function seen(): typeof UNSEEN {
+    const dim = ground_?.querySelector(".dim");
+    if (!dim || !card_) return UNSEEN;
+    const { opacity, scale } = getComputedStyle(card_);
+    return { dim: getComputedStyle(dim).opacity, card: opacity, scale };
+  }
 
   /** How far a pressed bar may stray before it is dragged, not clicked. */
   const SLOP = 4;
@@ -65,17 +108,25 @@
   let grip: Grip | null = null;
   /** Where the hand has the card; native follows a frame at a time. */
   let held = $state.raw<Rect | null>(null);
+  /** Pressed before the page was uncovered, which now waits for the hand. */
+  let pressed = $state(false);
   let frame = 0;
   let card = $derived(held ?? layout?.card ?? null);
 
   function place(settled: boolean) {
-    if (!held || !layout) return;
+    if (!live || !held || !layout) return;
     void commands.peekPlace(placed(held, layout.area), settled).catch(() => {});
   }
 
   function take(event: PointerEvent, hold: Hold) {
-    if (event.button !== 0 || !layout || grip) return;
+    if (event.button !== 0 || !live || !layout || grip) return;
     if (hold === "bar" && (event.target as Element).closest("button")) return;
+    if (phase === "raised" || phase === "entering") {
+      flushSync(() => {
+        pressed = true;
+        open();
+      });
+    }
     grip = {
       hold,
       pointer: event.pointerId,
@@ -90,7 +141,9 @@
     if (grip?.pointer !== event.pointerId || !layout) return;
     const by = { x: event.clientX - grip.from.x, y: event.clientY - grip.from.y };
     if (!grip.start) {
-      if (Math.hypot(by.x, by.y) < SLOP) return;
+      // An edge has nothing to click, so its first pixel already counts.
+      const strayed = Math.hypot(by.x, by.y);
+      if (strayed === 0 || (grip.hold === "bar" && strayed < SLOP)) return;
       grip.start = view?.expanded ? loosened(layout, grip.from) : layout.card;
     }
     held = moved(grip.start, layout.area, grip.hold, by);
@@ -100,39 +153,194 @@
     });
   }
 
-  function release(event: PointerEvent) {
-    if (grip?.pointer !== event.pointerId) return;
+  function letGo() {
     grip = null;
+    pressed = false;
     cancelAnimationFrame(frame);
     frame = 0;
+  }
+
+  function release(event: PointerEvent) {
+    if (grip?.pointer !== event.pointerId) return;
+    letGo();
     // The card stays in the hand's place until native tells of its own.
     place(true);
     if (!held) return;
     const mine = held;
     setTimeout(() => {
-      if (held === mine) held = null;
+      if (held === mine && live) held = null;
     }, SETTLE_MS);
   }
 
   /** A control native does not take up says so instead of doing nothing. */
   function act(intent: PeekIntent) {
+    if (!live) return;
+    // The new size counts at once, so the card stands before it changes.
+    if (intent === "resize" && (phase === "raised" || phase === "entering")) open();
+    kept = intent === "open_as_tab" || intent === "open_in_split";
     void commands
       .peekAction(intent)
       .then((admission) => admission.accepted)
       .catch(() => false)
       .then((taken) => {
-        if (!taken && view) onfail();
+        if (taken || !live) return;
+        kept = false;
+        onfail();
       });
+  }
+
+  /** Nothing moves: unwanted, unseen, or over a page it was not opened on. */
+  const still = () => reducedMotion() || document.hidden || !layout || front !== over;
+
+  /** The next frame, or none in a hidden window, which may draw no more. */
+  const painted = () =>
+    new Promise<void>((done) => {
+      if (document.hidden) return done();
+      const end = () => {
+        cancelAnimationFrame(next);
+        document.removeEventListener("visibilitychange", end);
+        done();
+      };
+      const next = requestAnimationFrame(end);
+      document.addEventListener("visibilitychange", end);
+    });
+
+  /** The card's own animation has run out, or there is none. */
+  async function rested() {
+    await tick();
+    await Promise.allSettled(card_?.getAnimations().map(({ finished }) => finished) ?? []);
+  }
+
+  /** The picture of the page beneath is loaded, which is not yet drawn: raised
+   *  now, the chrome would lie over that page as a bare box. */
+  async function pictured(image: HTMLImageElement) {
+    const mine = opening;
+    await image.decode().catch(() => {});
+    // A frame is told of before it is drawn, so the second has the first shown.
+    await painted();
+    await painted();
+    if (mine === opening) ready();
+  }
+
+  /** That picture is in sight, or will not come in time. */
+  function ready() {
+    if (phase === "waiting" && live) void raise();
+  }
+
+  async function raise() {
+    clearTimeout(late);
+    // Held already, it does not wait to be shown.
+    if (grip) pressed = true;
+    const mine = ++step;
+    phase = "raised";
+    await tick();
+    await cutsDone();
+    await painted();
+    if (mine !== step) return;
+    if (grip || still()) open();
+    else void enter();
+  }
+
+  async function enter() {
+    const mine = ++step;
+    phase = "entering";
+    await rested();
+    if (mine === step) open();
+  }
+
+  function open() {
+    step += 1;
+    phase = "open";
+  }
+
+  async function leave() {
+    const mine = ++step;
+    look = seen();
+    phase = "leaving";
+    await rested();
+    if (mine === step) void lower();
+  }
+
+  /** Lowers the chrome, and only then takes away what was drawn there: the
+   *  other way round its bare ground would show. */
+  async function lower() {
+    const mine = ++step;
+    look = seen();
+    phase = "gone";
+    await tick();
+    await cutsDone();
+    await painted();
+    if (mine === step) forget();
+  }
+
+  function forget() {
+    step += 1;
+    opening += 1;
+    clearTimeout(late);
+    view = null;
+    tab = null;
+    held = null;
+    backdrop = null;
+    void commands.peekBackdrop(false).catch(() => {});
+  }
+
+  /** A preview opened, perhaps while the one before it is on its way out. */
+  function begin(next: PeekView) {
+    // The ground is up, or not known to be down yet: it stays, with its
+    // picture, for the new card. Emptied now, it would show as a bare box.
+    const stays = view !== null && phase !== "waiting" && front === over;
+    look = stays ? { ...UNSEEN, dim: seen().dim } : UNSEEN;
+    letGo();
+    held = null;
+    copied = false;
+    kept = false;
+    over = front;
+    tab = tabOf(null, next);
+    view = next;
+    live = true;
+    if (!stays) {
+      step += 1;
+      phase = "waiting";
+      backdrop = null;
+    } else if (still()) open();
+    else if (phase === "raised" || phase === "gone") void raise();
+    else void enter();
+    picture();
+  }
+
+  /** One picture of the page beneath for as long as one preview is open. */
+  function picture() {
+    const mine = ++opening;
+    clearTimeout(late);
+    late = setTimeout(ready, BACKDROP_MS);
+    void commands
+      .peekBackdrop(true)
+      .catch(() => null)
+      .then((image) => {
+        if (mine !== opening) return;
+        if (image) backdrop = image;
+        else ready();
+      });
+  }
+
+  function end() {
+    if (!live) return;
+    letGo();
+    live = false;
+    if (phase === "waiting") forget();
+    // Raised, there is no card to be seen going.
+    else if (phase === "raised" || kept || still()) void lower();
+    else void leave();
   }
 
   function show(next: PeekView | null) {
     // Native reads this back in the same turn before the page may appear.
     flushSync(() => {
-      tab = next ? tabOf(tab, next) : null;
-      view = next;
-      if (!next) {
-        grip = null;
-        held = null;
+      if (!next) end();
+      else if (!live || view?.mini.window !== next.mini.window) begin(next);
+      else {
+        tab = tabOf(tab, next);
+        view = next;
       }
     });
   }
@@ -141,7 +349,7 @@
     const stops = [
       events.peek.listen(({ payload }) => show(payload)),
       events.miniPresentation.listen(({ payload }) => {
-        if (view && acceptMiniTab(tab, payload.tab))
+        if (live && acceptMiniTab(tab, payload.tab))
           flushSync(() => {
             tab = payload.tab;
           });
@@ -149,47 +357,57 @@
     ];
     return () => {
       for (const stop of stops) void stop.then((end) => end());
+      letGo();
+      if (view) forget();
     };
   });
 
-  // One picture of the page beneath for as long as one preview is open.
+  /** A motion that can no longer be seen, or should not be, ends at once. */
+  function cutShort() {
+    if (phase === "leaving") void lower();
+    else if (phase === "entering") open();
+  }
   $effect(() => {
-    if (window_ === null) return;
-    let live = true;
-    const late = setTimeout(() => (grounded = true), BACKDROP_MS);
-    void commands
-      .peekBackdrop(true)
-      .catch(() => null)
-      .then((image) => {
-        if (!live) return;
-        backdrop = image;
-        if (!image) grounded = true;
-      });
-    return () => {
-      live = false;
-      clearTimeout(late);
-      backdrop = null;
-      grounded = false;
-      copied = false;
-      void commands.peekBackdrop(false).catch(() => {});
-    };
-  });
-
-  let last = "[]";
-  $effect(() => {
-    // While it is held the ground is whole, with the page above it: nothing
-    // of the page beneath shows where the card has just been.
-    const cuts =
-      !layout || !grounded ? [] : held ? [{ ...layout.area, radius: 0 }] : surroundings(layout);
-    const encoded = JSON.stringify(cuts);
+    const left = front !== over;
     untrack(() => {
-      if (encoded === last) return;
-      last = encoded;
-      void commands.airspaceCuts(KEY, cuts).catch(() => {});
+      if (phase === "leaving" && left) cutShort();
     });
   });
+
+  // Not every phase has the chrome over the pages, nor any while they are
+  // covered by something of the browser's own.
+  let area = $derived(
+    layout && phase !== "waiting" && phase !== "gone"
+      ? JSON.stringify([{ ...layout.area, radius: 0 }])
+      : "[]",
+  );
+  // Held, the page would trail the hand: a plain card moves instead.
+  let cover = $derived(phase !== "open" || held || pressed ? area : "[]");
+  const sent = { [GROUND]: "[]", [COVER]: "[]" };
+  let sending: Promise<unknown>[] = [];
+  const cutsDone = () => Promise.all(sending);
+
+  function cut(key: typeof GROUND | typeof COVER, rects: string) {
+    if (sent[key] === rects) return;
+    sent[key] = rects;
+    const done: Promise<unknown> = commands
+      .airspaceCuts(key, JSON.parse(rects))
+      .catch(() => {})
+      .then(() => {
+        sending = sending.filter((other) => other !== done);
+      });
+    sending.push(done);
+  }
+  $effect(() => {
+    // The page is never bare in between: covered before the ground is there,
+    // and until it has gone.
+    if (area !== "[]") cut(COVER, cover);
+    cut(GROUND, area);
+    cut(COVER, cover);
+  });
   $effect(() => () => {
-    if (last !== "[]") void commands.airspaceCuts(KEY, []).catch(() => {});
+    cut(GROUND, "[]");
+    cut(COVER, "[]");
   });
 
   async function copyUrl() {
@@ -205,7 +423,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (view === null || event.key !== "Escape" || event.isComposing) return;
+    if (!live || event.key !== "Escape" || event.isComposing) return;
     // What lies over the preview answers Escape first.
     if (document.querySelector("dialog[open], [data-airspace-key='screenshot']")) return;
     event.preventDefault();
@@ -218,34 +436,51 @@
 </script>
 
 <svelte:window onkeydowncapture={keydown} />
+<svelte:document
+  onvisibilitychange={() => {
+    if (document.hidden) cutShort();
+  }}
+/>
 
 {#if view}
-  <div class="peek" data-hidden={!layout || undefined}>
+  <!-- Leaving, it is a drawing: nothing in it answers or names the page. -->
+  <div
+    class="peek"
+    data-phase={phase}
+    data-hidden={!layout || undefined}
+    inert={!live}
+    style:--seen-dim={look.dim}
+    style:--seen-card={look.card}
+    style:--seen-scale={look.scale}
+  >
     {#if layout}
       <!-- Escape and the bar's own button close it for the keyboard. -->
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="ground" style={at(layout.area)} onclick={() => act("close")}>
+      <div class="ground" bind:this={ground_} style={at(layout.area)} onclick={() => act("close")}>
         {#if backdrop}<img
             src={backdrop}
             alt=""
             draggable="false"
-            onload={() => (grounded = true)}
+            decoding="sync"
+            onload={(event) => void pictured(event.currentTarget as HTMLImageElement)}
             onerror={() => {
               backdrop = null;
-              grounded = true;
+              ready();
             }}
           />{/if}
         <span class="dim"></span>
       </div>
-      {#if card}<div class="card" style={at(card)}></div>{/if}
+      {#if card}<div class="card" bind:this={card_} style={at(card)}></div>{/if}
     {/if}
     <header
       class="bar"
-      role="dialog"
+      role={live ? "dialog" : undefined}
       tabindex="-1"
-      aria-label={m.peek_title()}
-      style={card ? `left: ${card.x}px; top: ${card.y}px; width: ${card.width}px` : undefined}
+      aria-label={live ? m.peek_title() : undefined}
+      style={card
+        ? `left: ${card.x}px; top: ${card.y}px; width: ${card.width}px; transform-origin: 50% ${card.height / 2}px`
+        : undefined}
       onpointerdown={(event) => take(event, "bar")}
       onpointermove={drag}
       onpointerup={release}
@@ -284,9 +519,9 @@
         <div
           class="page"
           title={tab.url}
-          data-zephium-mini-tab={tab.id}
-          data-zephium-tab-url={tab.url ?? ""}
-          data-zephium-projection-revision={tab.projection_revision}
+          data-zephium-mini-tab={live ? tab.id : undefined}
+          data-zephium-tab-url={live ? (tab.url ?? "") : undefined}
+          data-zephium-projection-revision={live ? tab.projection_revision : undefined}
         >
           {#if tab.url}<span
               class="lock"
@@ -297,9 +532,10 @@
               ><Icon icon={secure(tab.url) ? SquareLock02Icon : Alert02Icon} size={13} /></span
             >{/if}
           <span class="host" title={hostOf(tab.url)}
-            ><bdo dir="ltr" data-zephium-address>{hostOf(tab.url)}</bdo></span
+            ><bdo dir="ltr" data-zephium-address={live ? "" : undefined}>{hostOf(tab.url)}</bdo
+            ></span
           >
-          <span class="title" data-zephium-tab-label>{tab.title}</span>
+          <span class="title" data-zephium-tab-label={live ? "" : undefined}>{tab.title}</span>
         </div>
       {/if}
       <div class="group end">
@@ -379,6 +615,16 @@
     visibility: hidden;
   }
 
+  /* Less motion shortens every transition instead of ending it, and all
+     properties have one by default: the card would trail the hand by a frame. */
+  .ground,
+  .dim,
+  .card,
+  .bar,
+  .edge {
+    transition: none;
+  }
+
   .ground {
     overflow: hidden;
     border-radius: var(--content-radius-windows);
@@ -414,6 +660,59 @@
     touch-action: none;
     user-select: none;
     color: var(--color-text);
+  }
+
+  .peek:not([data-phase="entering"], [data-phase="open"]) .dim {
+    opacity: var(--seen-dim);
+  }
+
+  .peek:not([data-phase="entering"], [data-phase="open"]) :is(.card, .bar) {
+    opacity: var(--seen-card);
+    scale: var(--seen-scale);
+  }
+
+  /* The bar grows about the card's middle, so the two grow as one. A wrapper
+     around them would, once scaled, become what they are fixed to. */
+  .peek[data-phase="entering"] .dim {
+    animation: peek-dim-in var(--motion-base) var(--ease-out);
+  }
+
+  .peek[data-phase="entering"] :is(.card, .bar) {
+    animation: peek-in var(--motion-base) var(--ease-emphasized);
+  }
+
+  .peek[data-phase="leaving"] .dim {
+    animation: peek-dim-out var(--motion-fast) var(--ease-exit) forwards;
+  }
+
+  .peek[data-phase="leaving"] :is(.card, .bar) {
+    animation: peek-out var(--motion-fast) var(--ease-exit) forwards;
+  }
+
+  @keyframes peek-dim-in {
+    from {
+      opacity: var(--seen-dim);
+    }
+  }
+
+  @keyframes peek-in {
+    from {
+      opacity: 0;
+      scale: 0.96;
+    }
+  }
+
+  @keyframes peek-dim-out {
+    to {
+      opacity: 0;
+    }
+  }
+
+  @keyframes peek-out {
+    to {
+      opacity: 0;
+      scale: 0.97;
+    }
   }
 
   /* Each edge covers the card's place and is cut down to its own strip, in

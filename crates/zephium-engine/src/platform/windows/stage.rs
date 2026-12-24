@@ -217,8 +217,6 @@ struct State {
     /// A link preview: its page lies over the other stages of the window and
     /// leaves the chrome's cut to them.
     floating: bool,
-    /// A preview over these pages moved, so the chrome is cut afresh.
-    recut: bool,
     /// The active leaf in `tree` chosen by the shell for focus handoff.
     active: Option<ItemId>,
     pending_page_focus: Option<FocusHandoff>,
@@ -318,11 +316,19 @@ impl IndicatorCut {
 
 /// Keyed chrome-above-page rectangles: each source (the download indicator,
 /// open popovers, the omnibox) replaces only its own slot, so closing a menu
-/// can never wipe out the indicator's cut or the other way round.
+/// can never wipe out the indicator's cut or the other way round. One source
+/// is the ground of a link preview, which lies beneath the preview's page;
+/// every other lies over it.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct AirspaceCuts {
     by_key: std::collections::BTreeMap<String, Vec<IndicatorCut>>,
 }
+
+/// The ground of a link preview, over all the pages. The preview's own page
+/// shows through it wherever its window is, with nothing asked of the frame.
+const GROUND_KEY: &str = "peek";
+/// Laid over that page too while its card moves.
+const COVER_KEY: &str = "peek-cover";
 
 impl AirspaceCuts {
     fn replace(&mut self, key: &str, cuts: Vec<IndicatorCut>) -> bool {
@@ -337,8 +343,18 @@ impl AirspaceCuts {
         true
     }
 
+    fn ground(&self) -> &[IndicatorCut] {
+        self.by_key.get(GROUND_KEY).map_or(&[], Vec::as_slice)
+    }
+
+    /// Everything that lies over pages and previews alike.
     fn flattened(&self) -> Vec<IndicatorCut> {
-        self.by_key.values().flatten().copied().collect()
+        self.by_key
+            .iter()
+            .filter(|(key, _)| *key != GROUND_KEY)
+            .flat_map(|(_, cuts)| cuts)
+            .copied()
+            .collect()
     }
 
     #[cfg(test)]
@@ -350,8 +366,18 @@ impl AirspaceCuts {
 /// The last chrome cut applied, so an unchanged cut is not recomputed.
 #[derive(Clone, PartialEq)]
 struct ChromeCut {
+    ground: Vec<(PhysicalRect, i32)>,
     rects: Vec<(PhysicalRect, i32)>,
     pages: Vec<PhysicalRect>,
+    previews: Vec<PreviewWindow>,
+}
+
+/// A link preview's page window: where it really lies, and its own shape.
+#[derive(Clone, Debug, PartialEq)]
+struct PreviewWindow {
+    window: HWND,
+    rect: PhysicalRect,
+    shape: Vec<u32>,
 }
 
 /// A hidden sidebar's card sliding in or out, as the share of its slide that
@@ -491,16 +517,7 @@ pub fn set_window_caption_offset(parent: isize, offset: f64, moving: bool) {
             offsets.insert(parent, (offset, moving));
         }
     });
-    let stages = CAPTION_STAGES.with(|stages| {
-        let mut stages = stages.borrow_mut();
-        stages.retain(|(_, stage)| stage.strong_count() > 0);
-        stages
-            .iter()
-            .filter(|(owner, _)| *owner == parent)
-            .filter_map(|(_, stage)| stage.upgrade())
-            .collect::<Vec<_>>()
-    });
-    for stage in stages {
+    for stage in window_stages(HWND(parent as *mut _)) {
         let changed = if let Ok(mut state) = stage.try_borrow_mut() {
             if state.parent.0 as isize != parent
                 || (state.caption_offset == offset && state.caption_moving == moving)
@@ -526,6 +543,90 @@ pub fn set_window_caption_offset(parent: isize, offset: f64, moving: bool) {
         };
         if changed {
             sync(&stage);
+        }
+    }
+}
+
+/// The stages laid out in `parent`, held only for as long as they are used.
+fn window_stages(parent: HWND) -> Vec<Rc<RefCell<State>>> {
+    CAPTION_STAGES.with(|stages| {
+        let mut stages = stages.borrow_mut();
+        stages.retain(|(_, stage)| stage.strong_count() > 0);
+        stages
+            .iter()
+            .filter(|(owner, _)| *owner == parent.0 as isize)
+            .filter_map(|(_, stage)| stage.upgrade())
+            .collect()
+    })
+}
+
+/// Whether a preview's page has its ground beneath it and may be shown. Where
+/// that cannot be told, no stage to ask or one in use, it may: a page held
+/// back for want of an answer would never be asked about again.
+fn grounded(parent: HWND) -> bool {
+    let mut beneath = false;
+    for stage in window_stages(parent) {
+        let Ok(stage) = stage.try_borrow() else {
+            return true;
+        };
+        if stage.floating {
+            continue;
+        }
+        if !stage.indicator_cuts.ground().is_empty() {
+            return true;
+        }
+        beneath = true;
+    }
+    !beneath
+}
+
+/// The chrome while it is over the pages of `parent`.
+fn raised_chrome(parent: HWND) -> Option<HWND> {
+    window_stages(parent)
+        .iter()
+        .filter_map(|stage| {
+            let stage = stage.try_borrow().ok()?;
+            stage.card_clip.as_ref().and(stage.chrome)
+        })
+        .find(|chrome| super::sidebar_card::is_live(*chrome))
+}
+
+/// Places what `parent`'s previews still have to place, now. With `anew`
+/// their pages are judged afresh too, as when their ground came or went.
+fn place_previews(parent: HWND, anew: bool) {
+    for stage in window_stages(parent) {
+        let floating = stage.try_borrow_mut().is_ok_and(|mut state| {
+            if state.floating && anew {
+                state.revision = state.revision.wrapping_add(1);
+                let visible = state.visible.clone();
+                state.dirty.extend(visible);
+            }
+            state.floating
+        });
+        if floating {
+            sync(&stage);
+        }
+    }
+}
+
+/// Has `parent`'s previews take their place over a page window made just now,
+/// which starts out above every other.
+fn raise_previews(parent: HWND) {
+    for stage in window_stages(parent) {
+        let floating = stage.try_borrow_mut().is_ok_and(|mut state| {
+            if state.floating {
+                for view in state.views.values() {
+                    let mut applied = view.applied.get();
+                    applied.raised = None;
+                    view.applied.set(applied);
+                }
+                let visible = state.visible.clone();
+                state.dirty.extend(visible);
+            }
+            state.floating
+        });
+        if floating {
+            schedule_sync(&stage);
         }
     }
 }
@@ -615,7 +716,6 @@ impl Stage {
             card_motion: None,
             card_tick: None,
             floating: false,
-            recut: false,
             active: None,
             pending_page_focus: None,
         }));
@@ -884,16 +984,20 @@ impl Stage {
             },
         );
         state.dirty.insert(id);
+        let beneath = (!state.floating).then_some(state.parent);
         drop(state);
         // A new page window is made over its siblings, the card included.
         settle_card(&self.state);
+        if let Some(parent) = beneath {
+            raise_previews(parent);
+        }
         schedule_sync(&self.state);
         true
     }
 
     pub fn remove_view(&self, id: ItemId) {
         // wry owns the container window; dropping the webview destroys it.
-        let (container, has_surviving_active, hidden, revision, cover) = {
+        let (container, has_surviving_active, hidden, revision, cover, floating) = {
             let mut state = self.state.borrow_mut();
             if state.preview.is_some_and(|moving| moving.id == id) {
                 state.preview = None;
@@ -917,9 +1021,15 @@ impl Stage {
                 state.hidden,
                 state.revision,
                 cover,
+                state.floating.then_some(state.parent),
             )
         };
         if let Some(container) = container {
+            // The ground closes over a preview's page while its window is
+            // still there: what is beneath never shows in its place.
+            if floating.is_some_and(grounded) {
+                settle_card(&self.state);
+            }
             // Destroying the focused child HWND drops Win32 focus to NULL
             // unless we hand focus to parent first and arm transfer to the
             // surviving or next-revealed active page.
@@ -931,6 +1041,10 @@ impl Stage {
                 }
             }
             super::sidebar_card::forget(container);
+            if floating.is_some() {
+                let _ = unsafe { ShowWindow(container, SW_HIDE) };
+                settle_card(&self.state);
+            }
         }
         if let Some((cover, _)) = cover {
             let _ = unsafe { DestroyWindow(cover) };
@@ -995,10 +1109,23 @@ impl Stage {
                 ..cut
             })
             .collect();
+        let laid = !cleaned.is_empty();
+        let was_grounded = !state.indicator_cuts.ground().is_empty();
         if !state.indicator_cuts.replace(key, cleaned) {
             return;
         }
+        let grounded = !state.indicator_cuts.ground().is_empty();
+        let parent = state.parent;
         drop(state);
+        if key == GROUND_KEY || key == COVER_KEY {
+            // The ground is up before the page over it is shown, and stays
+            // until that page is gone. A cover is lifted off a page that
+            // already lies where it was last asked to.
+            if laid {
+                settle_card(&self.state);
+            }
+            place_previews(parent, grounded != was_grounded);
+        }
         settle_card(&self.state);
     }
 
@@ -1625,6 +1752,8 @@ struct NativePlacement {
     show: bool,
     radius: i32,
     on_top: bool,
+    /// Set for a preview: the window whose raised chrome it stays beneath.
+    floats_in: Option<HWND>,
     screen_origin: Option<(i32, i32)>,
     applied: AppliedPlacement,
     delta: PlacementDelta,
@@ -1665,6 +1794,7 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
         if applied.window_visible != Some(false) {
             let _ = unsafe { ShowWindow(hide.container, SW_HIDE) };
             applied.window_visible = Some(false);
+            settle_preview(state);
             if !hide_is_current(state, hide.id, hide.serial, hide.revision) {
                 redrive_uncertain_visibility(state, hide.id, hide.serial);
                 continue;
@@ -1933,6 +2063,7 @@ fn placement_may_reveal(state: &Rc<RefCell<State>>, placement: &NativePlacement)
                     view.serial == placement.serial
                         && Arc::ptr_eq(&view.presentation_permit, &placement.presentation_permit)
                 })
+                && (!state.floating || grounded(state.parent))
         })
         && placement.presentation_permit.load(Ordering::Acquire)
 }
@@ -1955,6 +2086,7 @@ fn sync(state: &Rc<RefCell<State>>) {
         caption_offset,
         caption_moving,
         cut,
+        floating,
     ) = {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
@@ -2039,8 +2171,12 @@ fn sync(state: &Rc<RefCell<State>>) {
             },
             state.caption_moving && state.fullscreen.is_none(),
             cut,
+            state.floating,
         )
     };
+    // A preview without its ground waits hidden, as good as unready: that is
+    // no failure, and its ground brings it back here.
+    let hidden = hidden || (floating && !grounded(parent));
     let sliding = caption_moving || offset != 0.0 || preview.is_some_and(|(_, _, moving)| moving);
 
     let scale = scale_of(parent);
@@ -2081,7 +2217,7 @@ fn sync(state: &Rc<RefCell<State>>) {
                     && view.presentation_permit.load(Ordering::Acquire);
                 let applied = view.applied.get();
                 let fullscreen = fullscreen == Some(id);
-                let on_top = fullscreen || state.floating;
+                let on_top = fullscreen || floating;
                 let radius = if fullscreen { 0 } else { radius };
                 let mut delta =
                     placement_delta(applied, show, rect, radius, on_top, parent_screen_origin);
@@ -2104,6 +2240,7 @@ fn sync(state: &Rc<RefCell<State>>) {
                     show,
                     radius,
                     on_top,
+                    floats_in: (floating && !fullscreen).then_some(parent),
                     screen_origin: parent_screen_origin,
                     applied,
                     delta,
@@ -2125,6 +2262,8 @@ fn sync(state: &Rc<RefCell<State>>) {
     // A displaced page is clipped to the stage, so what slides out of it
     // never covers the chrome around.
     if state.borrow().revision != revision {
+        // A superseded pass may have put a preview's page away on its way out.
+        settle_preview(state);
         return;
     }
     if preview.is_some() || caption_offset > 0.0 || cut.is_some() {
@@ -2172,33 +2311,12 @@ fn sync(state: &Rc<RefCell<State>>) {
 /// it back as it was when it is not. A fullscreen page stays above all.
 ///
 /// The chrome has one cut, which the pages beneath a preview own. A preview
-/// that moved has them cut it afresh, around where it lies now.
+/// has them settle it, around where its page lies now.
 fn settle_card(state: &Rc<RefCell<State>>) {
-    let floating = state
-        .try_borrow()
-        .ok()
-        .and_then(|state| state.floating.then_some(state.parent));
-    if let Some(parent) = floating {
-        let beneath = CAPTION_STAGES.with(|stages| {
-            stages
-                .borrow()
-                .iter()
-                .filter(|(owner, _)| *owner == parent.0 as isize)
-                .filter_map(|(_, stage)| stage.upgrade())
-                .collect::<Vec<_>>()
-        });
-        for stage in beneath {
-            let recut = stage.try_borrow_mut().is_ok_and(|mut stage| {
-                stage.recut = !stage.floating;
-                stage.recut
-            });
-            if recut {
-                settle_card(&stage);
-            }
-        }
+    if settle_preview(state) {
         return;
     }
-    let (parent, card, cuts, chrome, clip, pages, away, moving, recut) = {
+    let (parent, card, ground, cuts, chrome, clip, pages, away, moving) = {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
         };
@@ -2231,6 +2349,11 @@ fn settle_card(state: &Rc<RefCell<State>>) {
             if fullscreen {
                 Vec::new()
             } else {
+                state.indicator_cuts.ground().to_vec()
+            },
+            if fullscreen {
+                Vec::new()
+            } else {
                 state.indicator_cuts.flattened()
             },
             state.chrome,
@@ -2238,7 +2361,6 @@ fn settle_card(state: &Rc<RefCell<State>>) {
             pages,
             away,
             moving,
-            std::mem::take(&mut state.recut),
         )
     };
     if moving {
@@ -2258,7 +2380,7 @@ fn settle_card(state: &Rc<RefCell<State>>) {
         }
         super::sidebar_card::lift();
     };
-    if card.is_none() && cuts.is_empty() {
+    if card.is_none() && ground.is_empty() && cuts.is_empty() {
         lower(&clip, chrome);
         return;
     }
@@ -2267,13 +2389,27 @@ fn settle_card(state: &Rc<RefCell<State>>) {
     if unsafe { GetClientRect(parent, &mut client) }.is_err() {
         return;
     }
+    let client = (client.right, client.bottom);
     let shown: Vec<PhysicalRect> = pages.iter().filter_map(|(_, rect)| *rect).collect();
+    let floating = preview_windows(parent);
+    let mut previews: Vec<PreviewWindow> = floating
+        .iter()
+        .filter_map(|&window| {
+            super::sidebar_card::shown_rect(parent, window).map(|rect| PreviewWindow {
+                window,
+                rect,
+                shape: super::sidebar_card::shape_of(window),
+            })
+        })
+        .collect();
+    let ground: Vec<(PhysicalRect, i32)> = ground
+        .iter()
+        .filter_map(|cut| cut_pixels(cut, client, scale))
+        .collect();
     let mut rects: Vec<(PhysicalRect, i32)> = Vec::new();
     let mut card_rect: Option<PhysicalRect> = None;
     if let Some(card) = card {
-        if let Some(placed) =
-            crate::card_geometry::card_pixels(card, (client.right, client.bottom), scale)
-        {
+        if let Some(placed) = crate::card_geometry::card_pixels(card, client, scale) {
             let travel = ((card.width + CARD_AWAY) * scale * away).round() as i32;
             let rect = (placed.0 - travel, placed.1, placed.2, placed.3);
             let diameter = ((RADIUS * scale * 2.0).round() as i32).max(1);
@@ -2282,24 +2418,39 @@ fn settle_card(state: &Rc<RefCell<State>>) {
         }
     }
     for cut in &cuts {
-        let Some((rect, diameter)) = cut_pixels(cut, (client.right, client.bottom), scale) else {
+        let Some((rect, diameter)) = cut_pixels(cut, client, scale) else {
             continue;
         };
         // A cut only needs the chrome raised where a visible page covers it;
         // elsewhere the chrome is already on screen in its own right.
-        if !shown.iter().any(|page| overlaps(page, &rect)) {
+        let covered = shown
+            .iter()
+            .chain(previews.iter().map(|preview| &preview.rect))
+            .any(|page| overlaps(page, &rect));
+        if !covered {
             continue;
         }
         rects.push((rect, diameter));
     }
-    if rects.is_empty() {
+    // Under a square cover a preview may move as it likes: the cut is the
+    // same wherever it is, and is left alone.
+    previews.retain(|preview| {
+        !rects
+            .iter()
+            .any(|(rect, diameter)| *diameter <= 1 && holds(rect, &preview.rect))
+    });
+    if rects.is_empty() && ground.is_empty() {
         lower(&clip, chrome);
         return;
     }
     let chrome = match chrome.filter(|chrome| super::sidebar_card::is_live(*chrome)) {
         Some(chrome) => chrome,
         None => {
-            let containers: Vec<HWND> = pages.iter().map(|(container, _)| *container).collect();
+            let containers: Vec<HWND> = pages
+                .iter()
+                .map(|(container, _)| *container)
+                .chain(floating.iter().copied())
+                .collect();
             let Some(found) = super::sidebar_card::find_chrome(parent, &containers) else {
                 return;
             };
@@ -2310,14 +2461,22 @@ fn settle_card(state: &Rc<RefCell<State>>) {
         }
     };
     let key = ChromeCut {
-        rects: rects.clone(),
-        pages: shown.clone(),
+        ground,
+        rects,
+        pages: shown,
+        previews,
     };
-    if (recut || clip.as_ref() != Some(&key))
-        && super::sidebar_card::clip_chrome(parent, chrome, (client.right, client.bottom), &rects)
-    {
-        if let Ok(mut state) = state.try_borrow_mut() {
-            state.card_clip = Some(key);
+    if clip.as_ref() != Some(&key) {
+        let windows: Vec<HWND> = key.previews.iter().map(|preview| preview.window).collect();
+        let layers = super::sidebar_card::Layers {
+            ground: &key.ground,
+            previews: &windows,
+            cards: &key.rects,
+        };
+        if super::sidebar_card::clip_chrome(parent, chrome, client, &layers) {
+            if let Ok(mut state) = state.try_borrow_mut() {
+                state.card_clip = Some(key);
+            }
         }
     }
     if !super::sidebar_card::is_on_top(parent, chrome) {
@@ -2337,6 +2496,38 @@ fn settle_card(state: &Rc<RefCell<State>>) {
     } else {
         super::sidebar_card::lift();
     }
+}
+
+/// Settles the cut of the pages beneath a preview, in the turn its page came,
+/// moved or went. False, with nothing done, for the pages themselves.
+fn settle_preview(state: &Rc<RefCell<State>>) -> bool {
+    let Some(parent) = state
+        .try_borrow()
+        .ok()
+        .and_then(|state| state.floating.then_some(state.parent))
+    else {
+        return false;
+    };
+    for stage in window_stages(parent) {
+        if stage.try_borrow().is_ok_and(|stage| !stage.floating) {
+            settle_card(&stage);
+        }
+    }
+    true
+}
+
+/// The page windows of the previews over `parent`'s pages, shown or not.
+fn preview_windows(parent: HWND) -> Vec<HWND> {
+    let mut windows = Vec::new();
+    for stage in window_stages(parent) {
+        let Ok(stage) = stage.try_borrow() else {
+            continue;
+        };
+        if stage.floating {
+            windows.extend(stage.views.values().map(|view| view.container));
+        }
+    }
+    windows
 }
 
 /// Converts an indicator cut from logical chrome pixels to a clamped physical
@@ -2362,6 +2553,13 @@ fn overlaps(left: &PhysicalRect, right: &PhysicalRect) -> bool {
         && right.0 < left.0 + left.2
         && left.1 < right.1 + right.3
         && right.1 < left.1 + left.3
+}
+
+fn holds(outer: &PhysicalRect, inner: &PhysicalRect) -> bool {
+    outer.0 <= inner.0
+        && outer.1 <= inner.1
+        && inner.0 + inner.2 <= outer.0 + outer.2
+        && inner.1 + inner.3 <= outer.1 + outer.3
 }
 
 /// Moves the card's cut on by a display frame's worth, on the stage's own
@@ -2471,6 +2669,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         if presentation_revoked || placement.delta.window_visibility {
             let _ = unsafe { ShowWindow(placement.container, SW_HIDE) };
             applied.window_visible = Some(false);
+            settle_preview(state);
             if !placement_is_current(state, placement) {
                 finish_native_placement(state, placement, applied, false);
                 return;
@@ -2574,13 +2773,23 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             return;
         }
     }
+    if placement.delta.container_rect || placement.delta.rounded {
+        // Before the page itself is told, which may take a while.
+        settle_preview(state);
+    }
     if placement.delta.raise {
+        // A preview goes directly beneath a raised chrome, whose cut is made
+        // for it only once it is shown.
+        let over = placement
+            .floats_in
+            .and_then(raised_chrome)
+            .unwrap_or(HWND_TOP);
         if !placement.on_top {
             applied.raised = Some(false);
         } else if unsafe {
             SetWindowPos(
                 placement.container,
-                Some(HWND_TOP),
+                Some(over),
                 0,
                 0,
                 0,
@@ -2863,6 +3072,10 @@ fn draw_indicator(
 #[cfg(test)]
 #[path = "stage_focus_tests.rs"]
 mod focus_tests;
+
+#[cfg(test)]
+#[path = "stage_peek_tests.rs"]
+mod peek_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3224,6 +3437,12 @@ mod tests {
         assert!(cuts.replace("download", vec![cut(1.0)]));
         assert!(cuts.replace("popovers", vec![cut(2.0), cut(3.0)]));
         assert_eq!(cuts.flattened().len(), 3);
+        // The ground of a preview is a layer of its own.
+        assert!(cuts.replace("peek", vec![cut(4.0)]));
+        assert_eq!(cuts.flattened().len(), 3);
+        assert_eq!(cuts.ground(), [cut(4.0)]);
+        assert!(cuts.replace("peek", Vec::new()));
+        assert!(cuts.ground().is_empty());
         // Replacing a popover cut leaves the download cut alone.
         assert!(cuts.replace("popovers", Vec::new()));
         let left = cuts.flattened();

@@ -2,6 +2,14 @@ use super::*;
 
 type Log = Arc<Mutex<Vec<Projection>>>;
 
+/// What the engine had been asked by the time the chrome heard of the
+/// preview: the calls so far, and where the last layout put its pages.
+struct Told {
+    view: Option<zephium_ipc::PeekView>,
+    calls: Vec<String>,
+    region: Option<Rect>,
+}
+
 #[derive(Default)]
 struct PeekChrome(Mutex<Vec<ItemId>>);
 
@@ -38,6 +46,7 @@ struct Peek {
     chrome: Arc<PeekChrome>,
     screen: Screen,
     log: Log,
+    told: Arc<Mutex<Vec<Told>>>,
 }
 
 fn peek() -> Peek {
@@ -57,7 +66,9 @@ fn peek() -> Peek {
         split_group: None,
     }));
     let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::new(Mutex::new(Vec::new()));
     let (sink, record) = (screen.clone(), log.clone());
+    let (asked, hear) = (engine.clone(), told.clone());
     let mut shell = Shell::new_with_failure(
         engine.clone(),
         Arc::new(FakeStore::default()),
@@ -66,6 +77,19 @@ fn peek() -> Peek {
         chrome.clone(),
         Box::new(move |projection| {
             record.lock().unwrap().push(projection.clone());
+            if let Projection::Peek(view) = &projection {
+                hear.lock().unwrap().push(Told {
+                    view: view.clone(),
+                    calls: asked.calls(),
+                    region: asked
+                        .layout_regions
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .copied()
+                        .flatten(),
+                });
+            }
             apply_projection(&mut sink.lock().unwrap(), projection);
         }),
     );
@@ -77,6 +101,7 @@ fn peek() -> Peek {
         chrome,
         screen,
         log,
+        told,
     }
 }
 
@@ -251,6 +276,103 @@ fn closing_ends_the_page_and_gives_the_tab_the_keyboard_back() {
 }
 
 #[test]
+fn the_engine_ends_the_page_before_the_chrome_hears_of_it() {
+    for end in [
+        None,
+        Some(Command::Run("tab.new".into())),
+        Some(Command::Run("tab.close".into())),
+        Some(Command::Run("window.newPrivate".into())),
+        Some(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings))),
+    ] {
+        let what = format!("{end:?}");
+        let mut peek = peek();
+        let opener = peek.page("https://one.example/");
+        peek.ask(opener, "https://two.example/");
+        let (window, page) = peek.previewed();
+        match end {
+            Some(command) => peek.shell.handle(command),
+            None => assert!(done(&peek.act(crate::MiniAction::Close))),
+        }
+        let told = peek.told.lock().unwrap();
+        let ended = told
+            .iter()
+            .filter(|told| told.view.is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(ended.len(), 1, "{what}");
+        let at = |call: String| ended[0].calls.iter().position(|made| *made == call);
+        let closed = at(format!("close {page}")).expect(&what);
+        let released = at(format!("release@{window}")).expect(&what);
+        assert!(closed < released, "{what}");
+    }
+}
+
+#[test]
+fn a_preview_closed_and_asked_for_again_at_once_is_one_live_preview() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    let mut gone = Vec::new();
+    for round in 0..3 {
+        peek.ask(opener, "https://two.example/");
+        let (window, page) = peek.previewed();
+        assert_eq!(peek.shell.mini.windows.len(), 1, "{round}");
+        assert_eq!(peek.shell.mini.windows.keys().next(), Some(&window));
+        assert!(!peek.closed(page) && peek.shell.items.tab(page).is_some());
+        gone.push((window, page));
+        if round < 2 {
+            assert!(done(&peek.act(crate::MiniAction::Close)));
+        }
+    }
+    let (open, _) = gone.pop().unwrap();
+    // A late word of the first page changes nothing of the one open.
+    let (_, first) = gone[0];
+    commit_url(&mut peek.shell, first, "https://two.example/");
+    assert_eq!(peek.previewed().0, open);
+    let calls = peek.engine.calls();
+    for (window, page) in gone {
+        assert!(window != open && peek.closed(page));
+        assert!(peek.shell.items.tab(page).is_none());
+        assert!(peek.shell.windows.get(window).is_none());
+        // Nothing is laid out in a window once it was released.
+        let released = calls
+            .iter()
+            .position(|call| *call == format!("release@{window}"))
+            .expect("released");
+        assert!(!calls[released..]
+            .iter()
+            .any(|call| call.starts_with(&format!("layout@{window} "))));
+    }
+    assert!(!calls.contains(&format!("release@{open}")));
+}
+
+#[test]
+fn the_chrome_hears_of_a_place_once_the_page_was_sent_there() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    peek.ask(opener, "https://two.example/");
+    peek.told.lock().unwrap().clear();
+    let to = |peek: &mut Peek, wanted: &str| {
+        let told = std::mem::take(&mut *peek.told.lock().unwrap());
+        let view = told
+            .iter()
+            .find_map(|told| Some((told.view.as_ref()?, told.region)))
+            .expect(wanted);
+        let page = view.0.layout.as_ref().map(|layout| {
+            let page = &layout.page;
+            Rect::new(page.x, page.y, page.width, page.height)
+        });
+        assert_eq!(view.1, page, "{wanted}");
+        page
+    };
+    peek.place([20, 30, 500, 400], false);
+    assert!(to(&mut peek, "put somewhere").is_some());
+    assert!(done(&peek.act(crate::MiniAction::Resize)));
+    assert!(to(&mut peek, "filled").is_some());
+    peek.shell
+        .handle(Command::SetWindowSize(Size::new(900.0, 700.0)));
+    assert!(to(&mut peek, "in a smaller window").is_some());
+}
+
+#[test]
 fn a_preview_ends_with_the_tab_it_lies_over() {
     for leave in [
         Command::Run("tab.new".into()),
@@ -267,6 +389,23 @@ fn a_preview_ends_with_the_tab_it_lies_over() {
         assert!(peek.view().is_none(), "{what}");
         assert!(peek.closed(page), "{what}");
     }
+}
+
+#[test]
+fn a_chrome_loaded_anew_finds_the_previewed_page_as_a_tab() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    peek.ask(opener, "https://two.example/");
+    let (_, page) = peek.previewed();
+    let tabs = peek.tabs();
+
+    peek.shell.handle(Command::Bootstrap);
+
+    assert!(peek.view().is_none());
+    assert!(peek.shell.mini.windows.is_empty());
+    assert!(!peek.closed(page), "nothing of it is lost");
+    assert_eq!(active_id(&peek.screen), opener);
+    assert_eq!(peek.tabs(), tabs + 1);
 }
 
 #[test]
@@ -341,6 +480,26 @@ fn a_private_preview_never_leaves_the_private_window() {
         peek.shell.partition_of(page),
         Partition::Ephemeral(_)
     ));
+    assert_eq!(
+        peek.shell.partition_of(page),
+        peek.shell.partition_of(opener)
+    );
+
+    // One in its place, straight after, is no less private.
+    let made = |peek: &Peek, page: ItemId| {
+        let calls = peek.engine.calls();
+        let created = format!("create {page} ");
+        calls
+            .iter()
+            .filter(|call| call.starts_with(&created))
+            .all(|call| call.ends_with("[ephemeral]"))
+            && calls.iter().any(|call| call.starts_with(&created))
+    };
+    assert!(made(&peek, page));
+    peek.act(crate::MiniAction::Close);
+    peek.ask(opener, "https://two.example/");
+    let (_, page) = peek.previewed();
+    assert!(made(&peek, page));
     assert_eq!(
         peek.shell.partition_of(page),
         peek.shell.partition_of(opener)

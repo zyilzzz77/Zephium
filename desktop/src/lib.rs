@@ -7694,6 +7694,12 @@ fn finish_browser_setup(
                 && window.label() == MAIN_LABEL
             {
                 page_gate.mark_document_started();
+                // The ground of a link preview would hide every page. It goes
+                // first: without its cover alone the preview would show.
+                #[cfg(target_os = "windows")]
+                for key in ["peek", "peek-cover"] {
+                    zephium_engine::set_airspace_cuts(key, Vec::new());
+                }
                 #[cfg(target_os = "macos")]
                 platform::imp::sidebar_card_lights(&window, false);
                 if let Some(shell) = window.app_handle().try_state::<Handle>() {
@@ -9655,6 +9661,21 @@ mod tests {
             reset.find("Command::PeekSidebar").unwrap()
                 < reset.find("Command::SetChromeModal").unwrap()
         );
+    }
+
+    #[test]
+    fn chrome_document_replacement_takes_down_a_previews_ground() {
+        let source = include_str!("lib.rs").split("#[cfg(test)]").next().unwrap();
+        let load = source
+            .split(".on_page_load(move |window, payload| {")
+            .nth(1)
+            .unwrap()
+            .split(".build()?")
+            .next()
+            .unwrap();
+        let reset = load.split("PageLoadEvent::Started)").nth(1).unwrap();
+        assert!(reset.contains(r#"for key in ["peek", "peek-cover"]"#));
+        assert!(reset.contains("zephium_engine::set_airspace_cuts(key, Vec::new());"));
     }
 
     #[test]

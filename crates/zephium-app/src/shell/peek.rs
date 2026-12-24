@@ -300,15 +300,12 @@ impl Shell {
         layout::peek(area, expanded, frame)
     }
 
-    /// The same, told to the chrome when it changed.
-    pub(super) fn settle_peek_layout(&self, peek: &PeekOrigin) -> Option<PeekLayout> {
+    /// The same, kept as where it lies now, and whether that is news to the
+    /// chrome.
+    pub(super) fn settle_peek_layout(&self, peek: &PeekOrigin) -> (Option<PeekLayout>, bool) {
         let layout = self.peek_layout(peek.expanded.get(), peek.frame.get());
-        if peek.layout.replace(layout) != layout {
-            if let Some(window) = self.peek_window() {
-                self.project_mini(window);
-            }
-        }
-        layout
+        let moved = peek.layout.replace(layout) != layout;
+        (layout, moved)
     }
 
     fn open_peek_origin(&self) -> Option<&PeekOrigin> {
@@ -382,7 +379,7 @@ impl Shell {
 
     /// Turns the preview into a tab of its Space, next to the one it lay
     /// over, without showing it. False when it cannot be one.
-    fn shelve_peek(&mut self, window: WindowId) -> bool {
+    pub(super) fn shelve_peek(&mut self, window: WindowId) -> bool {
         let Some((id, space, opener)) = self
             .mini
             .windows

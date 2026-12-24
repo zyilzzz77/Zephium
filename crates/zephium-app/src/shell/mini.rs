@@ -407,11 +407,11 @@ impl Shell {
                         .unwrap_or(win.profile),
                 )
         });
-        let (page, region) = match &mini.peek {
-            None => (page, mini_page_region(win.size)),
+        let (page, region, moved) = match &mini.peek {
+            None => (page, mini_page_region(win.size), false),
             Some(peek) => match self.settle_peek_layout(peek) {
-                Some(layout) => (page, layout.page),
-                None => (None, Rect::default()),
+                (Some(layout), moved) => (page, layout.page, moved),
+                (None, moved) => (None, Rect::default(), moved),
             },
         };
         let dispatch = match page {
@@ -421,6 +421,11 @@ impl Shell {
             }
             None => self.engine.set_content(window, None, None, None),
         };
+        // The chrome hears of a place the page was already sent to, so what
+        // it uncovers there is the page and not the way it still has to go.
+        if moved {
+            self.project_mini(window);
+        }
         if let Some(id) = page.filter(|_| mini.focus_pending.get()) {
             if self.engine.focus_page(id) == NativeDispatch::Scheduled {
                 mini.focus_pending.set(false);

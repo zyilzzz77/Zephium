@@ -11,13 +11,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Gdi::{
-    CreateRectRgn, DeleteObject, GetWindowRgn, MapWindowPoints, PtInRegion, RGN_ERROR,
-};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindow, GetWindowRect, IsWindowVisible, SetWindowPos, ShowWindow, GW_CHILD,
-    GW_HWNDNEXT, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+    GetClientRect, IsWindowVisible, SetWindowPos, ShowWindow, HWND_BOTTOM, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
 };
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 use zephium_core::geometry::Rect;
@@ -258,37 +255,22 @@ fn native_windows_page_shot_probe() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The child of `parent` that shows at a point: the first in order whose own
-/// shape holds it.
-fn shown_at(parent: HWND, x: i32, y: i32) -> Option<HWND> {
-    let mut child = unsafe { GetWindow(parent, GW_CHILD) }.ok();
-    while let Some(window) = child {
-        unsafe {
-            let mut bounds = RECT::default();
-            let _ = GetWindowRect(window, &mut bounds);
-            let mut corner = [POINT {
-                x: bounds.left,
-                y: bounds.top,
-            }];
-            MapWindowPoints(None, Some(parent), &mut corner);
-            let (left, top) = (corner[0].x, corner[0].y);
-            let inside = x >= left
-                && y >= top
-                && x < left + bounds.right - bounds.left
-                && y < top + bounds.bottom - bounds.top;
-            if IsWindowVisible(window).as_bool() && inside {
-                let region = CreateRectRgn(0, 0, 0, 0);
-                let whole = GetWindowRgn(window, region) == RGN_ERROR;
-                let held = whole || PtInRegion(region, x - left, y - top).as_bool();
-                let _ = DeleteObject(region.into());
-                if held {
-                    return Some(window);
-                }
-            }
-            child = GetWindow(window, GW_HWNDNEXT).ok();
-        }
-    }
-    None
+/// The page leaves its stage, and the ground closes over it, before its
+/// controller goes; and one kept for its download is silent from then on.
+#[test]
+fn a_closed_page_is_out_of_sight_and_silent_before_anything_else_becomes_of_it() {
+    let close = include_str!("lifecycle.rs")
+        .split_once("pub(crate) fn close(&mut self, id: ItemId)")
+        .expect("close")
+        .1;
+    let order = [
+        "stage.remove_view(id)",
+        "audio.set_muted(true)",
+        "downloads.retain_closed_view(view)",
+        "view.close_explicit()",
+    ]
+    .map(|step| close.find(step).expect(step));
+    assert!(order.is_sorted(), "{order:?}");
 }
 
 #[test]
@@ -342,80 +324,106 @@ fn native_windows_peek_layer_probe() {
         assert!(stage.set_ready(id));
         assert!(stage.apply(Some(region), Some(Pane::Leaf(id)), &[id], Some(id)));
     };
-    let scale = crate::platform::imp::stage_scale(window.0);
-    let at = |x: f64, y: f64| shown_at(window.0, (x * scale) as i32, (y * scale) as i32);
     let main = Stage::new(window.0, 8.0, |_, _| {});
+    let looked = main.clone();
+    let at = move |x: f64, y: f64| looked.shown_at(x, y);
     let area = Rect::new(100.0, 40.0, 440.0, 300.0);
     place(&main, ItemId::from(1), &page, area);
     let (c, p, o) = (container(&chrome), container(&page), container(&previewed));
     until(|| at(300.0, 180.0) == Some(p), 10);
     assert_eq!(at(50.0, 20.0), Some(c));
 
-    // The preview over the page, and the chrome in the ground around it.
-    let over = Stage::new(window.0, 8.0, |_, _| {});
+    // Ready before its ground is up, the preview waits out of sight.
+    let over = Stage::new(window.0, 8.0, |_, _| panic!("no placement fails"));
     over.float();
+    let cut = |key: &str, shown: bool| {
+        let whole = IndicatorCut::new(area.x, area.y, area.width, area.height, 0.0);
+        for stage in [&main, &over] {
+            stage.set_airspace_cuts(key, whole.filter(|_| shown).into_iter().collect());
+        }
+    };
+    let wait = || {
+        let settled = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        until(|| std::time::Instant::now() > settled, 5);
+    };
     let inner = Rect::new(160.0, 90.0, 320.0, 200.0);
-    let ground: Vec<IndicatorCut> = [
-        (100.0, 40.0, 440.0, 50.0),
-        (100.0, 290.0, 440.0, 50.0),
-        (100.0, 90.0, 60.0, 200.0),
-        (480.0, 90.0, 60.0, 200.0),
-    ]
-    .into_iter()
-    .filter_map(|(x, y, w, h)| IndicatorCut::new(x, y, w, h, 0.0))
-    .collect();
-    for stage in [&main, &over] {
-        stage.set_airspace_cuts("peek", ground.clone());
-    }
-    until(|| at(120.0, 60.0) == Some(c), 10);
-    assert_eq!(
-        at(300.0, 180.0),
-        Some(p),
-        "the page until the preview is up"
-    );
     place(&over, ItemId::from(2), &previewed, inner);
-    until(|| at(300.0, 180.0) == Some(o), 10);
+    wait();
+    assert_eq!(at(300.0, 180.0), Some(p), "the page until the ground is up");
+    assert!(!unsafe { IsWindowVisible(o) }.as_bool());
+
+    // Covered as it comes up, it is there and not seen. From here on nothing
+    // is waited for: each cut holds as the call returns.
+    cut("peek-cover", true);
+    cut("peek", true);
+    assert!(unsafe { IsWindowVisible(o) }.as_bool());
+    for (x, y) in [(300.0, 180.0), (120.0, 60.0), (300.0, 320.0)] {
+        assert_eq!(at(x, y), Some(c), "{x} {y}");
+    }
+    cut("peek-cover", false);
+    assert_eq!(at(300.0, 180.0), Some(o));
+    // The chrome is all around it, its rounded corners included.
     for (x, y) in [
         (120.0, 60.0),
         (300.0, 320.0),
         (130.0, 180.0),
         (510.0, 180.0),
+        (160.5, 90.5),
     ] {
         assert_eq!(at(x, y), Some(c), "{x} {y}");
     }
+    // A menu lies over both.
+    main.set_airspace_cuts(
+        "popovers",
+        IndicatorCut::new(280.0, 60.0, 60.0, 130.0, 0.0)
+            .into_iter()
+            .collect(),
+    );
+    assert_eq!(at(300.0, 180.0), Some(c));
+    main.set_airspace_cuts("popovers", Vec::new());
 
-    // Moved, it takes its place along; laying out the page beneath keeps it.
-    let moved = Rect::new(200.0, 120.0, 240.0, 140.0);
-    assert!(over.apply(
-        Some(moved),
-        Some(Pane::Leaf(ItemId::from(2))),
-        &[ItemId::from(2)],
-        None
-    ));
-    until(|| at(210.0, 200.0) == Some(o), 10);
-    until(|| at(170.0, 100.0) != Some(o), 10);
-    assert!(main.apply(
-        Some(area),
-        Some(Pane::Leaf(ItemId::from(1))),
-        &[ItemId::from(1)],
-        None
-    ));
-    let settled = std::time::Instant::now() + std::time::Duration::from_millis(300);
-    until(|| std::time::Instant::now() > settled, 5);
-    assert_eq!(at(320.0, 190.0), Some(o));
-
-    // Gone, the page beneath is whole again.
-    over.remove_view(ItemId::from(2));
-    previewed.set_visible(false).unwrap();
-    over.settle_pages_beneath();
-    main.set_airspace_cuts("peek", Vec::new());
+    // Moved, it takes its hole along; laying out the page beneath keeps it.
+    let layout = |stage: &Stage, id: i32, region: Rect| {
+        let id = ItemId::from(id as u128);
+        assert!(stage.apply(Some(region), Some(Pane::Leaf(id)), &[id], None));
+    };
+    layout(&over, 2, Rect::new(200.0, 120.0, 240.0, 140.0));
     until(
-        || at(320.0, 190.0) == Some(p) && at(120.0, 60.0) == Some(p),
+        || {
+            let left = at(170.0, 100.0);
+            assert_ne!(left, Some(p), "the page beneath is never seen");
+            left == Some(c)
+        },
         10,
     );
+    assert_eq!(at(210.0, 200.0), Some(o));
+    layout(&main, 1, area);
+    wait();
+    assert_eq!(at(320.0, 190.0), Some(o));
 
-    drop((main, over));
-    drop((previewed, page, chrome));
+    // A page built anew beneath comes up under it.
+    main.remove_view(ItemId::from(1));
+    let rebuilt = build("page");
+    rebuilt.set_visible(false).unwrap();
+    let r = container(&rebuilt);
+    place(&main, ItemId::from(1), &rebuilt, area);
+    until(|| unsafe { IsWindowVisible(r) }.as_bool(), 10);
+    until(|| at(320.0, 190.0) == Some(o), 10);
+    assert_eq!(at(120.0, 60.0), Some(c));
+
+    // Gone, its hole goes with it, and the page beneath with the ground.
+    over.remove_view(ItemId::from(2));
+    assert!(!unsafe { IsWindowVisible(o) }.as_bool());
+    assert_eq!(at(320.0, 190.0), Some(c));
+    drop(previewed);
+    over.settle_pages_beneath();
+    assert_eq!(at(320.0, 190.0), Some(c));
+    cut("peek", false);
+    assert_eq!(at(320.0, 190.0), Some(r));
+    assert_eq!(at(120.0, 60.0), Some(r));
+
+    drop((at, main, over));
+    drop((rebuilt, page, chrome));
     drop(context);
     drop(window);
     let _ = std::fs::remove_dir_all(&root);

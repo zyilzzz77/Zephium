@@ -292,6 +292,12 @@ impl EngineHost {
         }
         #[cfg(target_os = "windows")]
         if let (Some(profile), Some(view)) = (profile, removed) {
+            // One kept for the download it still feeds would sound on until
+            // its blank document arrives.
+            match &view.audio_observer {
+                Some(audio) => audio.set_muted(true),
+                None => crate::platform::imp::set_media_suspended(&view, true),
+            }
             let view = if let Some(downloads) = &self.downloads {
                 match downloads.retain_closed_view(view) {
                     None => {

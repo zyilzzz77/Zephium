@@ -1,8 +1,8 @@
 import "$styles/global.css";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import type { PeekView, TabView } from "$shared/ipc/bindings";
+import { AREA, bar, drag, opened, send, tab, view } from "./peek-fixtures";
 
 const native = vi.hoisted(() => ({
   act: vi.fn(),
@@ -23,31 +23,14 @@ vi.mock("$shared/ipc/bindings", async () => {
 import LinkPeek from "../components/LinkPeek.svelte";
 
 const onfail = vi.fn();
-const revision = (n: number) => n.toString(16).padStart(32, "0");
-const tab = (n: number, more: Partial<TabView> = {}) =>
-  ({
-    id: "page",
-    title: "A page",
-    url: "https://news.example/story",
-    projection_revision: revision(n),
-    can_go_back: false,
-    can_go_forward: false,
-    loading: false,
-    ...more,
-  }) as TabView;
-const view = (n: number, more: Partial<TabView> = {}): PeekView => ({
-  mini: { window: 7, tab: tab(n, more), spaces: [], space: null, pinned: false },
-  expanded: false,
-  layout: {
-    area: { x: 100, y: 10, width: 800, height: 600 },
-    card: { x: 172, y: 58, width: 656, height: 504 },
-    page: { x: 178, y: 102, width: 644, height: 454 },
-    floating: { x: 172, y: 58, width: 656, height: 504 },
-  },
+// Where things lie is asked here, so nothing moves by itself: LinkPeekMotion
+// has the coming and going.
+beforeAll(() => {
+  document.documentElement.dataset.reduceMotion = "true";
 });
-const send = (name: string, detail: unknown) =>
-  window.dispatchEvent(new CustomEvent(name, { detail }));
-
+afterAll(() => {
+  delete document.documentElement.dataset.reduceMotion;
+});
 beforeEach(async () => {
   native.act.mockResolvedValue({ accepted: true, operation_id: null });
   native.backdrop.mockResolvedValue(null);
@@ -60,7 +43,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-test("the bar names the page and the ground leaves its place free", async () => {
+test("the bar names the page and the ground takes the whole area once", async () => {
   await render(LinkPeek, { onfail });
   expect(native.backdrop).not.toHaveBeenCalled();
   send("zephium:peek", view(1));
@@ -69,9 +52,13 @@ test("the bar names the page and the ground leaves its place free", async () => 
   expect(shell?.dataset.zephiumMiniTab).toBe("page");
   expect(shell?.querySelector("[data-zephium-address]")?.textContent).toBe("news.example");
   expect(shell?.querySelector("[data-zephium-tab-label]")?.textContent).toBe("A page");
-  await vi.waitFor(() => expect(native.cuts).toHaveBeenCalled());
-  const [key, cuts] = native.cuts.mock.calls.at(-1) as [string, unknown[]];
-  expect([key, cuts.length]).toEqual(["peek", 4]);
+  await opened();
+  // The page's own place in it is cut out by native.
+  expect(native.cuts.mock.calls).toEqual([
+    ["peek-cover", AREA],
+    ["peek", AREA],
+    ["peek-cover", []],
+  ]);
 
   send("zephium:mini-presentation", { tab: tab(3, { title: "Later" }) });
   expect(shell?.querySelector("[data-zephium-tab-label]")?.textContent).toBe("Later");
@@ -104,17 +91,17 @@ test("a click beside the card closes it, and once gone nothing is left", async (
   await expect.element(page.getByRole("img", { name: "Not secure" })).toBeVisible();
   document.querySelector<HTMLElement>(".ground")?.click();
   expect(native.act).toHaveBeenCalledWith("close");
-  await vi.waitFor(() => expect(native.cuts).toHaveBeenCalled());
+  await opened();
   send("zephium:peek", null);
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(native.cuts).toHaveBeenLastCalledWith("peek", []));
+  await vi.waitFor(() => expect(document.querySelector(".peek")).toBeNull());
+  expect(native.cuts).toHaveBeenLastCalledWith("peek", []);
   expect(native.backdrop).toHaveBeenLastCalledWith(false);
   native.act.mockClear();
   await userEvent.keyboard("{Escape}");
   expect(native.act).not.toHaveBeenCalled();
 });
 
-test("filled, only the bar is left of the ground, and it offers the way back", async () => {
+test("filled, its bar stays clear of the page and offers the way back", async () => {
   await render(LinkPeek, { onfail });
   const full = view(1);
   full.expanded = true;
@@ -125,11 +112,7 @@ test("filled, only the bar is left of the ground, and it offers the way back", a
     floating: { x: 172, y: 58, width: 656, height: 504 },
   };
   send("zephium:peek", full);
-  await vi.waitFor(() =>
-    expect(native.cuts).toHaveBeenLastCalledWith("peek", [
-      { x: 100, y: 10, width: 800, height: 44, radius: 0 },
-    ]),
-  );
+  await opened();
   // Every control stands inside what is left free of the page.
   for (const button of document.querySelectorAll(".bar button")) {
     const box = button.getBoundingClientRect();
@@ -154,42 +137,18 @@ const FULL = {
   page: { x: 100, y: 54, width: 800, height: 556 },
   floating: { x: 172, y: 58, width: 656, height: 504 },
 };
-/** A drag as the pointer makes it, in steps from one point to another. */
-async function drag(on: Element, from: [number, number], to: [number, number]) {
-  const send = (type: string, [clientX, clientY]: [number, number]) =>
-    on.dispatchEvent(
-      new PointerEvent(type, {
-        bubbles: true,
-        button: 0,
-        buttons: type === "pointerup" ? 0 : 1,
-        pointerId: 1,
-        clientX,
-        clientY,
-      }),
-    );
-  Element.prototype.setPointerCapture = vi.fn();
-  send("pointerdown", from);
-  send("pointermove", [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2]);
-  send("pointermove", to);
-  await new Promise(requestAnimationFrame);
-  const held = document.querySelector(".bar")?.getBoundingClientRect();
-  const cuts = native.cuts.mock.calls.at(-1);
-  send("pointerup", to);
-  return { held, cuts };
-}
-const bar = () => document.querySelector(".bar") as HTMLElement;
-
-test("the bar carries the preview, with the ground whole meanwhile", async () => {
+test("the bar carries the preview, with the page covered meanwhile", async () => {
   await render(LinkPeek, { onfail });
   send("zephium:peek", view(1));
-  await vi.waitFor(() => expect(native.cuts).toHaveBeenCalled());
-  const { held, cuts } = await drag(bar(), [400, 80], [430, 60]);
+  await opened();
+  native.cuts.mockClear();
+  const { held } = await drag(bar(), [400, 80], [430, 60]);
   expect([held?.x, held?.y]).toEqual([202, 38]);
-  expect(cuts).toEqual(["peek", [{ x: 100, y: 10, width: 800, height: 600, radius: 0 }]]);
+  expect(native.cuts.mock.calls).toEqual([["peek-cover", AREA]]);
   expect(native.place.mock.calls).toContainEqual([[102, 28, 656, 504], false]);
   expect(native.place).toHaveBeenLastCalledWith([102, 28, 656, 504], true);
   // Let go, the native place counts again.
-  await vi.waitFor(() => expect(native.cuts.mock.calls.at(-1)?.[1]).toHaveLength(4));
+  await vi.waitFor(() => expect(native.cuts).toHaveBeenLastCalledWith("peek-cover", []));
   expect(bar().getBoundingClientRect().x).toBe(172);
 });
 
