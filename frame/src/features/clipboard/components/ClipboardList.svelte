@@ -3,6 +3,7 @@
   import type { ClipboardFrom, ClipboardItem, ClipboardKind } from "$shared/ipc/bindings";
   import * as m from "$shared/i18n/messages";
   import { ListMotion } from "$shared/lib/list-motion";
+  import { reducedMotion } from "$shared/lib/motion";
   import Button from "$shared/ui/Button";
   import SearchField from "$shared/ui/SearchField";
   import SegmentedControl from "$shared/ui/SegmentedControl";
@@ -42,12 +43,32 @@
   $effect.pre(() => {
     void shape;
     untrack(() => {
-      if (history.edited()) motion.capture(list);
+      if (history.edited()) return motion.capture(list);
+      // An entry copied again is put elsewhere in the document, where it would
+      // arrive a second time.
+      for (const row of list?.children ?? []) row.removeAttribute("data-arriving");
     });
   });
   $effect(() => {
     void shape;
     untrack(() => motion.play(list));
+  });
+
+  // The first list to load, or to be found empty, is the only one to arrive,
+  // and not over a page. The rows are marked by hand, so none that is drawn
+  // later can be.
+  let waiting = true;
+  $effect(() => {
+    if (!waiting || !history.loaded() || history.failed()) return;
+    waiting = false;
+    if (onpaste || !list || reducedMotion()) return;
+    const rows = [...list.querySelectorAll<HTMLElement>("[data-motion-key]")].slice(0, 8);
+    for (const [at, row] of rows.entries()) {
+      row.style.setProperty("--at", `${at}`);
+      row.dataset.arriving = "";
+      const over = () => void delete row.dataset.arriving;
+      void Promise.all(row.getAnimations().map((arrival) => arrival.finished)).then(over, over);
+    }
   });
 
   function walk(event: KeyboardEvent) {
@@ -172,6 +193,18 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  /* Not its fading picture, put back in the document: that would start over. */
+  ul > :global([data-arriving]:not([inert])) {
+    animation: arrive var(--motion-base) var(--ease-emphasized) calc(var(--at) * 20ms) backwards;
+  }
+
+  @keyframes arrive {
+    from {
+      opacity: 0;
+      translate: 0 4px;
+    }
   }
 
   /* In the panel a fading entry must not hold the scroll range open. */

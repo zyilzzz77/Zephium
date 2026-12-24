@@ -1,3 +1,9 @@
+<script module lang="ts">
+  /** The open pages whose first list has arrived. A Space switch mounts the
+   *  list anew within the same page, and must not have it arrive again. */
+  const arrived = new WeakSet<Element>();
+</script>
+
 <script lang="ts">
   import {
     Cancel01Icon,
@@ -31,6 +37,7 @@
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import * as m from "$shared/i18n/messages";
   import { ListMotion } from "$shared/lib/list-motion";
+  import { reducedMotion } from "$shared/lib/motion";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
   import { copyFile, fileDrag } from "$session/file-handoff";
   import * as notices from "$session/notice.svelte";
@@ -108,6 +115,25 @@
   $effect(() => {
     void shape;
     untrack(() => motion.play(queue));
+  });
+
+  // The first list to load, or to be found empty, is the only one to arrive.
+  // The rows are marked by hand, so none that is drawn later can be.
+  let waiting = true;
+  $effect(() => {
+    if (!waiting || !queue || (!all.length && prism.loading())) return;
+    waiting = false;
+    const page = queue.closest("[data-library]") ?? queue;
+    if (arrived.has(page)) return;
+    arrived.add(page);
+    if (reducedMotion()) return;
+    const rows = [...queue.querySelectorAll<HTMLElement>("li[data-status]")].slice(0, 8);
+    for (const [at, row] of rows.entries()) {
+      row.style.setProperty("--at", `${at}`);
+      row.dataset.arriving = "";
+      const over = () => void delete row.dataset.arriving;
+      void Promise.all(row.getAnimations().map((arrival) => arrival.finished)).then(over, over);
+    }
   });
 
   let anyRunning = $derived(all.some(isRunning));
@@ -734,6 +760,17 @@
   li:hover,
   li:focus-within {
     background: var(--row-hover);
+  }
+
+  /* Not its fading picture, put back in the document: that would start over. */
+  li:global([data-arriving]:not([inert])) {
+    animation: arrive var(--motion-base) var(--ease-emphasized) calc(var(--at) * 20ms) backwards;
+  }
+
+  @keyframes arrive {
+    from {
+      opacity: 0;
+    }
   }
 
   .tile {

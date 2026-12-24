@@ -917,7 +917,13 @@
           </div>
           <span class="top-tabs-rule" aria-hidden="true"></span>
         {/if}
-        <div class="top-tabs-scroll" data-tabs-drop onwheel={wheelTabs}>
+        <div
+          class="top-tabs-scroll"
+          data-tabs-drop
+          data-glide-host="x"
+          data-glide-scroller="x"
+          onwheel={wheelTabs}
+        >
           <TabList
             entries={tree.today}
             section="today"
@@ -1492,6 +1498,9 @@
     background: transparent;
     color: var(--color-label-secondary);
     cursor: default;
+    transition-duration: var(--motion-fast);
+    transition-property: background-color, box-shadow;
+    transition-timing-function: var(--ease-out);
     place-items: center;
   }
 
@@ -1532,7 +1541,9 @@
     background: var(--color-border-strong);
   }
 
+  /* The plate in flight is laid out in here, so it scrolls with the tabs. */
   .top-tabs-scroll {
+    position: relative;
     display: flex;
     flex: 1;
     align-items: center;

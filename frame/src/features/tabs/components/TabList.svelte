@@ -16,6 +16,7 @@
   import TabRow from "./TabRow.svelte";
   import { untrack } from "svelte";
   import { ListMotion } from "$shared/lib/list-motion";
+  import { landInStrip } from "$shared/lib/plate-glide";
   import { RowDrag } from "$session/row-drag.svelte";
   import { favicons } from "$domain/favicons";
   import DragMark from "$shared/ui/DragMark";
@@ -165,6 +166,9 @@
   $effect.pre(() => {
     void shape;
     untrack(() => {
+      // The shell has already measured the plate if the current tab changes
+      // too, so only one bound for a place that is about to move is left.
+      if (axis === "x") landInStrip();
       motion.capture(list);
       // A drop's rows are held where they were drawn until the reordered
       // list arrives; the capture above has just recorded exactly that, so
@@ -177,6 +181,9 @@
     untrack(() => motion.play(list));
   });
   $effect(() => () => drag.abandon());
+  $effect.pre(() => {
+    if (axis === "x" && tabDrag.draggedId() !== null) landInStrip();
+  });
 
   function toggleFolder(key: string) {
     if (folded.has(key)) folded.delete(key);
