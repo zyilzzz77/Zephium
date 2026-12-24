@@ -25,8 +25,8 @@ use crate::proxy::ProxyResolver;
 use crate::settings::{PrismSettings, VideoPreset};
 use crate::store::PrismStorePort;
 use crate::view::{
-    PrismErrorCode, PrismJobKind, PrismJobView, PrismSegmentStatus, PrismSegmentView, PrismStatus,
-    MAX_VIEW_SEGMENTS,
+    DownloadErrorHelp, PrismErrorCode, PrismJobKind, PrismJobView, PrismSegmentStatus,
+    PrismSegmentView, PrismStatus, SignInUse, MAX_VIEW_SEGMENTS,
 };
 
 /// Receives every job change; the desktop throttles and emits it.
@@ -89,6 +89,43 @@ enum Control {
     Media(CancellationToken),
 }
 
+/// Why a yt-dlp job ended without its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub code: PrismErrorCode,
+    pub detail: Option<String>,
+    pub help: Option<DownloadErrorHelp>,
+}
+
+impl From<PrismErrorCode> for Failure {
+    fn from(code: PrismErrorCode) -> Self {
+        Self {
+            code,
+            detail: None,
+            help: None,
+        }
+    }
+}
+
+/// What of the network may have a site turn a download away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetworkSeen {
+    pub vpn: Option<String>,
+    pub proxy: bool,
+}
+
+/// Looks at this machine's network for a Space, without asking anything of
+/// it. Called only when a site turned a download away.
+pub type NetworkWatch = Arc<dyn Fn(ProfileId) -> NetworkSeen + Send + Sync>;
+
+/// The sign-in to start a job again with, as the Space lends it now.
+#[derive(Clone, Default)]
+pub struct FreshSignIn {
+    pub cookies: Option<String>,
+    pub user_agent: Option<String>,
+    pub state: Option<SignInUse>,
+}
+
 struct Live {
     profile: ProfileId,
     record: PrismJobRecord,
@@ -106,6 +143,7 @@ pub(crate) struct Inner {
     jobs: Mutex<HashMap<String, Live>>,
     loaded: Mutex<std::collections::HashSet<ProfileId>>,
     pub(crate) fallback: std::sync::OnceLock<crate::fallback::FallbackHook>,
+    pub(crate) network: std::sync::OnceLock<NetworkWatch>,
 }
 
 /// Prism download manager for every Space of the running browser.
@@ -184,6 +222,8 @@ pub(crate) fn view_of(profile: ProfileId, record: &PrismJobRecord) -> PrismJobVi
             .filter(|f| parse_source(f).is_none()),
         error: record.error_code.as_deref().and_then(PrismErrorCode::parse),
         error_detail: None,
+        error_help: None,
+        sign_in: None,
         via_fallback: record.kind == "fallback",
         created_at: record.created_at as f64,
     }
@@ -258,6 +298,7 @@ impl Inner {
                 .and_then(PrismErrorCode::parse);
             if live.view.error.is_none() {
                 live.view.error_detail = None;
+                live.view.error_help = None;
             }
             live.view.file_name = live.record.file_name.clone();
             (live.view.clone(), persist.then(|| live.record.clone()))
@@ -524,7 +565,7 @@ impl Inner {
         self: &Arc<Self>,
         profile: ProfileId,
         id: &str,
-        outcome: Result<PathBuf, Option<(PrismErrorCode, Option<String>)>>,
+        outcome: Result<PathBuf, Option<Failure>>,
     ) {
         self.update(profile, id, true, |l| {
             l.control = None;
@@ -550,10 +591,11 @@ impl Inner {
                         l.record.state = PrismStatus::Cancelled.as_str().into();
                     }
                 }
-                Err(Some((code, detail))) => {
+                Err(Some(failure)) => {
                     l.record.state = PrismStatus::Failed.as_str().into();
-                    l.record.error_code = Some(code.as_str().into());
-                    l.view.error_detail = detail.clone();
+                    l.record.error_code = Some(failure.code.as_str().into());
+                    l.view.error_detail = failure.detail.clone();
+                    l.view.error_help = failure.help.clone();
                 }
             }
         });
@@ -610,6 +652,7 @@ impl PrismManager {
                 jobs: Mutex::new(HashMap::new()),
                 loaded: Mutex::new(std::collections::HashSet::new()),
                 fallback: std::sync::OnceLock::new(),
+                network: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -671,7 +714,10 @@ impl PrismManager {
         if !self.inner.persist(profile, &record) {
             return Err(PrismRefusal::Store);
         }
-        let view = view_of(profile, &record);
+        let mut view = view_of(profile, &record);
+        if let Start::Media(start) = &start {
+            view.sign_in = start.sign_in;
+        }
         self.inner.jobs().insert(
             record.id.clone(),
             Live {
@@ -904,7 +950,59 @@ impl PrismManager {
     }
 
     /// Puts a paused or failed job back in the queue.
+    /// Lets the host say what of the network a site may have minded.
+    pub fn set_network_watch(&self, watch: NetworkWatch) {
+        let _ = self.inner.network.set(watch);
+    }
+
+    /// The video a stopped job is about, and whether the person had asked
+    /// for the sign-in with it. None for one that needs none, or runs.
+    pub fn signs_in_again(&self, profile: ProfileId, id: &str) -> Option<(Url, bool)> {
+        self.inner.ensure_loaded(profile);
+        let jobs = self.inner.jobs();
+        let live = jobs.get(id).filter(|l| l.profile == profile)?;
+        let stopped = live.control.is_none()
+            && matches!(
+                PrismStatus::parse(&live.record.state),
+                PrismStatus::Paused | PrismStatus::Failed
+            );
+        if !stopped || live.record.kind != "media" {
+            return None;
+        }
+        let asked = matches!(&live.start, Some(Start::Media(start)) if start.sign_in_asked);
+        Some((validate_url(&live.record.url).ok()?, asked))
+    }
+
+    /// The jobs [`Self::resume_all`] would start.
+    pub fn resumable(&self, profile: ProfileId) -> Vec<String> {
+        self.inner.ensure_loaded(profile);
+        self.inner
+            .jobs()
+            .values()
+            .filter(|l| {
+                l.profile == profile
+                    && l.control.is_none()
+                    && matches!(
+                        PrismStatus::parse(&l.record.state),
+                        PrismStatus::Paused | PrismStatus::Failed
+                    )
+            })
+            .map(|l| l.record.id.clone())
+            .collect()
+    }
+
     pub fn resume(&self, profile: ProfileId, id: &str) -> Result<(), PrismRefusal> {
+        self.resume_with(profile, id, None)
+    }
+
+    /// Starts a stopped job again; a video's with the sign-in `fresh` holds
+    /// in place of the one it was first asked for with.
+    pub fn resume_with(
+        &self,
+        profile: ProfileId,
+        id: &str,
+        fresh: Option<FreshSignIn>,
+    ) -> Result<(), PrismRefusal> {
         self.inner.ensure_loaded(profile);
         let refusal = {
             let mut jobs = self.inner.jobs();
@@ -920,6 +1018,13 @@ impl PrismManager {
             } else {
                 if live.start.is_none() {
                     live.start = restart_of(&live.record);
+                }
+                if let (Some(Start::Media(start)), Some(fresh)) = (&mut live.start, fresh) {
+                    start.cookies = fresh.cookies;
+                    // A closed tab names no browser; the last one named holds.
+                    start.user_agent = fresh.user_agent.or(start.user_agent.take());
+                    start.sign_in = fresh.state;
+                    live.view.sign_in = fresh.state;
                 }
                 if live.start.is_none() {
                     Some(PrismRefusal::WrongState)
@@ -1083,6 +1188,8 @@ fn restart_of(record: &PrismJobRecord) -> Option<Start> {
             page_title: record.page_title.clone(),
             thumbnail_url: record.thumbnail_url.clone(),
             cookies: None,
+            sign_in: None,
+            sign_in_asked: false,
             user_agent: None,
             subtitles: false,
             // Who named it is not kept, so it is held to the stricter rule.
@@ -1331,5 +1438,128 @@ mod tests {
         assert_eq!(start.track, track[0]);
         assert_eq!(start.preset, VideoPreset::M4a);
         assert_eq!(start.file_name, "The 1975 - About You.m4a");
+    }
+
+    fn manager_in(root: &Path) -> PrismManager {
+        PrismManager::new(
+            root.join("tools"),
+            Arc::new(crate::store::MemoryStore::default()),
+            Arc::new(|_| crate::proxy::PrismProxy::system()),
+            Arc::new(|_| {}),
+        )
+    }
+
+    fn video(root: &Path, url: &str) -> MediaStart {
+        MediaStart {
+            url: Url::parse(url).unwrap(),
+            dir: root.to_path_buf(),
+            preset: VideoPreset::default(),
+            page_title: None,
+            thumbnail_url: None,
+            cookies: None,
+            sign_in: Some(SignInUse::Off),
+            sign_in_asked: false,
+            user_agent: Some("Mozilla/5.0 tab".into()),
+            subtitles: false,
+            from_page: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn starting_again_takes_the_sign_in_as_it_is_now() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager_in(root.path());
+        let (space, other) = (ProfileId::generate(), ProfileId::generate());
+        let start = video(root.path(), "https://www.youtube.com/watch?v=abc");
+        let job = manager.start_media(space, start).unwrap();
+        assert_eq!(job.sign_in, Some(SignInUse::Off));
+        // Without its tools it soon fails.
+        let failed = || {
+            manager
+                .list(space)
+                .into_iter()
+                .find(|j| j.id == job.id && j.status == PrismStatus::Failed)
+        };
+        for _ in 0..200 {
+            if failed().is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(failed().is_some());
+        assert_eq!(manager.resumable(space), vec![job.id.clone()]);
+        let (url, asked) = manager.signs_in_again(space, &job.id).unwrap();
+        assert_eq!(url.host_str(), Some("www.youtube.com"));
+        assert!(!asked);
+        // Another Space neither sees it nor starts it.
+        assert!(manager.signs_in_again(other, &job.id).is_none());
+        assert!(manager.resume_with(other, &job.id, None).is_err());
+
+        let fresh = FreshSignIn {
+            cookies: Some("LOGIN_INFO=new".into()),
+            user_agent: None,
+            state: Some(SignInUse::Sent),
+        };
+        manager.resume_with(space, &job.id, Some(fresh)).unwrap();
+        let jobs = manager.inner.jobs();
+        let live = jobs.get(&job.id).unwrap();
+        let Some(Start::Media(start)) = &live.start else {
+            panic!("a video")
+        };
+        assert_eq!(start.cookies.as_deref(), Some("LOGIN_INFO=new"));
+        assert_eq!(start.user_agent.as_deref(), Some("Mozilla/5.0 tab"));
+        assert_eq!(live.view.sign_in, Some(SignInUse::Sent));
+    }
+
+    #[tokio::test]
+    async fn the_network_is_looked_at_only_once_a_site_turned_one_away() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager_in(root.path());
+        let looked = Arc::new(AtomicU32::new(0));
+        let count = looked.clone();
+        manager.set_network_watch(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            NetworkSeen {
+                vpn: Some("Cloudflare WARP".into()),
+                proxy: false,
+            }
+        }));
+        let space = ProfileId::generate();
+        let probe = |code, detail: &str| crate::media::ProbeFailure {
+            reason: crate::media::MediaRefusal::Failed,
+            code,
+            detail: Some(detail.into()),
+        };
+        for code in [
+            None,
+            Some(PrismErrorCode::ToolFailed),
+            Some(PrismErrorCode::Drm),
+        ] {
+            let help = manager
+                .help_with_probe(space, &probe(code, "x"), Some(SignInUse::Sent))
+                .await;
+            assert_eq!(help, None);
+        }
+        assert_eq!(looked.load(Ordering::SeqCst), 0);
+        let code = Some(PrismErrorCode::SignInCheck);
+        let twice = format!("reload ({}: not a bot)", prism_video::SIGNED_OUT_RETRY);
+        for (said, sent, told) in [
+            ("not a bot", Some(SignInUse::Sent), Some(SignInUse::Sent)),
+            (
+                twice.as_str(),
+                Some(SignInUse::Sent),
+                Some(SignInUse::Rejected),
+            ),
+            ("not a bot", None, None),
+        ] {
+            let help = manager
+                .help_with_probe(space, &probe(code, said), sent)
+                .await
+                .unwrap();
+            assert_eq!(help.vpn.as_deref(), Some("Cloudflare WARP"));
+            assert_eq!(help.sign_in, told);
+        }
+        assert_eq!(looked.load(Ordering::SeqCst), 3);
     }
 }

@@ -31,7 +31,7 @@ pub mod tools;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-pub use error::{Result, VideoError};
+pub use error::{Result, SIGNED_OUT_RETRY, VideoError};
 pub use ffmpeg::{
     AudioConversion, Cut, FfmpegInputs, Metadata, PostInput, PostProcess, SponsorBlockRequest,
 };
@@ -407,7 +407,10 @@ impl VideoService {
         let url = &probe::extractor_url(url);
         match self.probe_opts(url, ctx).await {
             Err(e) => match without_page_cookies(url, ctx, &e) {
-                Some(clean) => self.probe_opts(url, &clean).await,
+                Some(clean) => self
+                    .probe_opts(url, &clean)
+                    .await
+                    .map_err(|again| again.after_rejected_session(&e)),
                 None => Err(e),
             },
             r => r,
@@ -558,7 +561,9 @@ impl VideoService {
                         context,
                         ..job.clone()
                     };
-                    self.run_ytdlp_opts(&job, progress, cancel).await
+                    self.run_ytdlp_opts(&job, progress, cancel)
+                        .await
+                        .map_err(|again| again.after_rejected_session(&e))
                 }
                 None => Err(e),
             },
@@ -731,6 +736,23 @@ mod tests {
         assert!(without_page_cookies(yt, &ctx, &failed("Video unavailable")).is_none());
         assert!(without_page_cookies(yt, &RequestContext::default(), &reload).is_none());
         assert!(without_page_cookies(yt, &ctx, &VideoError::Cancelled).is_none());
+    }
+
+    #[test]
+    fn the_first_error_outlives_the_retry_signed_out() {
+        let first = failed("[youtube] x: The page needs to be reloaded.");
+        let told = failed("[youtube] x: Sign in to confirm you\u{2019}re not a bot")
+            .after_rejected_session(&first);
+        let VideoError::ToolFailed { message, .. } = told else {
+            panic!("a tool failure")
+        };
+        assert!(message.starts_with("[youtube] x: The page needs to be reloaded."));
+        assert!(message.contains(SIGNED_OUT_RETRY) && message.contains("you\u{2019}re not a bot"));
+        assert!(
+            VideoError::Cancelled
+                .after_rejected_session(&first)
+                .is_cancelled()
+        );
     }
 }
 

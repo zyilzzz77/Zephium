@@ -292,6 +292,8 @@ fn probe_and_global_args() {
         g,
         [
             "--ignore-config",
+            "--encoding",
+            "utf-8",
             "--ffmpeg-location",
             "tools",
             "--js-runtimes",
@@ -308,7 +310,7 @@ fn probe_and_global_args() {
         ..tools.clone()
     };
     assert_eq!(
-        global_args(&t2, &VideoOptions::default(), "u")[2],
+        global_args(&t2, &VideoOptions::default(), "u")[4],
         dir.join("ffmpeg.exe").to_string_lossy()
     );
 
@@ -412,6 +414,18 @@ fn context_args_and_cookies() {
     assert!(cr.contains("\ta\t1\n"));
     assert!(!cr.contains("evil"));
     assert!(netscape_cookies("https://example.com", "", 0).is_none());
+    // YouTube signs in on one domain, whichever of its hosts was asked about.
+    for host in [
+        "www.youtube.com",
+        "youtu.be",
+        "music.youtube.com",
+        "m.youtube.com",
+    ] {
+        let txt = netscape_cookies(&format!("https://{host}/x"), "a=1", 0).unwrap();
+        assert!(txt.contains("\n.youtube.com\tTRUE\t"), "{host}");
+    }
+    let other = netscape_cookies("https://notyoutube.com/x", "a=1", 0).unwrap();
+    assert!(other.contains("\n.notyoutube.com\t"));
 }
 
 #[test]

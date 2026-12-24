@@ -9,6 +9,8 @@ import {
   type PrismJobAction,
   type PrismFallbackRefusal,
   type PrismJobView,
+  type DownloadErrorHelp,
+  type PrismErrorCode,
   type PrismNotice,
   type PrismSettings,
   type PrismStartResult,
@@ -103,6 +105,8 @@ function noticeFor(payload: PrismNotice): string {
         : m.prism_notice_audio_started({ site });
     case "file_taken_over":
       return m.prism_notice_file_taken_over({ name: payload.title ?? "" });
+    case "sign_in_unread":
+      return m.prism_notice_sign_in_unread();
     case "needs_tools":
       return m.prism_notice_needs_tools();
     case "fallback_started":
@@ -307,7 +311,13 @@ export const prism = {
     useSpaceCookies: boolean,
   ): Promise<
     | { probe: MediaProbeView }
-    | { reason: MediaRefusal; detail: string | null; fallbackAvailable: boolean }
+    | {
+        reason: MediaRefusal;
+        detail: string | null;
+        error: PrismErrorCode | null;
+        help: DownloadErrorHelp | null;
+        fallbackAvailable: boolean;
+      }
   > {
     const result = await commands.prismMediaProbe({
       space_id: null,
@@ -320,6 +330,8 @@ export const prism = {
       : {
           reason: result.reason,
           detail: result.detail,
+          error: result.error,
+          help: result.help,
           fallbackAvailable: result.fallback_available,
         };
   },
@@ -375,7 +387,10 @@ export const prism = {
     });
     if (result.kind === "started") {
       notice = {
-        message: m.prism_notice_media_started({ site: siteName(result.job.media_site) }),
+        message:
+          result.job.sign_in === "unread"
+            ? m.prism_notice_sign_in_unread()
+            : m.prism_notice_media_started({ site: siteName(result.job.media_site) }),
         tone: "neutral",
         jobId: result.job.id,
       };

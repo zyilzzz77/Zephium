@@ -421,7 +421,7 @@ mod tests {
             let separator = args.iter().position(|a| a == "--").unwrap();
             assert_eq!(separator, args.len() - 2, "{args:?}");
             assert_eq!(args[separator + 1], target);
-            for flag in ["--ignore-config", "--no-playlist", "--proxy"] {
+            for flag in ["--ignore-config", "--encoding", "--no-playlist", "--proxy"] {
                 assert!(args[..separator].iter().any(|a| a == flag), "{flag}");
             }
         }

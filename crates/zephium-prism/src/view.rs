@@ -1,6 +1,8 @@
 //! Typed projections of Prism jobs for the frame. Byte counts are `f64`:
 //! TypeScript has no 64-bit integer, and `f64` is exact well past any file.
 
+pub use zephium_core::download_indicator::{DownloadErrorHelp, SignInUse};
+
 use serde::{Deserialize, Serialize};
 
 use crate::policy::MediaSite;
@@ -106,6 +108,11 @@ pub enum PrismErrorCode {
     /// The server refused to hand the file over (403).
     Forbidden,
     Authentication,
+    /// The site wants proof that a person is asking: on YouTube mostly the
+    /// mark of an address many share.
+    SignInCheck,
+    /// Too many requests came from this address (429).
+    RateLimited,
     LinkExpired,
     NotAFile,
     Integrity,
@@ -125,6 +132,8 @@ impl PrismErrorCode {
             Self::Server => "server",
             Self::Forbidden => "forbidden",
             Self::Authentication => "authentication",
+            Self::SignInCheck => "sign_in_check",
+            Self::RateLimited => "rate_limited",
             Self::LinkExpired => "link_expired",
             Self::NotAFile => "not_a_file",
             Self::Integrity => "integrity",
@@ -144,6 +153,8 @@ impl PrismErrorCode {
             "server" => Self::Server,
             "forbidden" => Self::Forbidden,
             "authentication" => Self::Authentication,
+            "sign_in_check" => Self::SignInCheck,
+            "rate_limited" => Self::RateLimited,
             "link_expired" => Self::LinkExpired,
             "not_a_file" => Self::NotAFile,
             "integrity" => Self::Integrity,
@@ -184,11 +195,46 @@ impl PrismErrorCode {
         }
     }
 
+    /// What yt-dlp's own words come down to.
+    fn of_tool_message(message: &str) -> Self {
+        let said = message.to_ascii_lowercase();
+        let any = |parts: &[&str]| parts.iter().any(|part| said.contains(part));
+        if any(&["not a bot"]) {
+            Self::SignInCheck
+        } else if any(&[
+            "http error 429",
+            "too many requests",
+            "rate-limited",
+            "rate limited",
+        ]) {
+            Self::RateLimited
+        } else if any(&[
+            "sign in to confirm your age",
+            "private video",
+            "members-only",
+        ]) {
+            Self::Authentication
+        } else if any(&["http error 403", "403: forbidden"]) {
+            Self::Forbidden
+        } else {
+            Self::ToolFailed
+        }
+    }
+
+    /// Whether the site turned this address away, which another way onto the
+    /// network may mend.
+    pub fn turned_away(self) -> bool {
+        matches!(
+            self,
+            Self::SignInCheck | Self::RateLimited | Self::Forbidden
+        )
+    }
+
     pub(crate) fn from_video(error: &prism_video::VideoError) -> Self {
         use prism_video::VideoError as E;
         match error {
             E::ToolMissing(_) => Self::ToolsMissing,
-            E::ToolFailed { .. } => Self::ToolFailed,
+            E::ToolFailed { message, .. } => Self::of_tool_message(message),
             E::Http(_) | E::HttpStatus { .. } => Self::Network,
             E::Io(_) => Self::Storage,
             E::ChecksumMismatch { .. } => Self::Integrity,
@@ -223,6 +269,14 @@ pub struct PrismJobView {
     /// the session only, never stored.
     #[serde(default)]
     pub error_detail: Option<String>,
+    /// What to look at when the site turned the download away; kept for the
+    /// session only.
+    #[serde(default)]
+    pub error_help: Option<DownloadErrorHelp>,
+    /// Whether the Space's YouTube sign-in goes with the job; none on other
+    /// sites and for songs.
+    #[serde(default)]
+    pub sign_in: Option<SignInUse>,
     /// Saved from an address the fallback REST API gave, not by yt-dlp.
     #[serde(default)]
     pub via_fallback: bool,
@@ -373,6 +427,50 @@ mod error_detail_tests {
         }
         assert!(shown.contains("https://rr1.googlevideo.com/videoplayback"));
         assert!(shown.contains("token=[hidden]"));
+    }
+
+    #[test]
+    fn what_yt_dlp_says_comes_down_to_one_reason() {
+        use PrismErrorCode as C;
+        for (said, code) in [
+            (
+                "[youtube] x: Sign in to confirm you\u{2019}re not a bot. Use --cookies-from-browser",
+                C::SignInCheck,
+            ),
+            ("[youtube] x: Sign in to confirm you're not a bot", C::SignInCheck),
+            // Rejected signed in, then asked for proof signed out.
+            (
+                "[youtube] x: The page needs to be reloaded. (tried signed out: [youtube] x: Sign in to confirm you\u{2019}re not a bot)",
+                C::SignInCheck,
+            ),
+            ("unable to download video data: HTTP Error 429: Too Many Requests", C::RateLimited),
+            (
+                "[youtube] x: Video unavailable. The current session has been rate-limited by YouTube",
+                C::RateLimited,
+            ),
+            ("unable to download video data: HTTP Error 403: Forbidden", C::Forbidden),
+            ("[youtube] x: Sign in to confirm your age.", C::Authentication),
+            ("[youtube] x: Private video. Sign in if you've been granted access", C::Authentication),
+            ("[youtube] x: Requested format is not available", C::ToolFailed),
+            ("", C::ToolFailed),
+        ] {
+            let error = prism_video::VideoError::ToolFailed {
+                tool: prism_video::Tool::YtDlp,
+                code: Some(1),
+                message: said.into(),
+            };
+            assert_eq!(C::from_video(&error), code, "{said}");
+            // Shown as it was said, its apostrophe whole.
+            assert_eq!(
+                C::detail_of_video(&error).is_some_and(|told| told.contains('\u{2019}')),
+                said.contains('\u{2019}')
+            );
+            assert_eq!(C::parse(code.as_str()), Some(code));
+            assert_eq!(
+                code.turned_away(),
+                matches!(code, C::SignInCheck | C::RateLimited | C::Forbidden)
+            );
+        }
     }
 
     #[test]

@@ -50,6 +50,10 @@ paths = ["prism-engine/src/public.rs", "prism-engine/src/request.rs", "prism-eng
 name = "credentials stay with the origin they were given for"
 paths = ["prism-engine/src/http/fetcher.rs", "prism-engine/src/http/mod.rs", "prism-engine/tests/http.rs", "prism-testserver/src/server.rs"]
 
+[[patch_sets]]
+name = "yt-dlp speaks UTF-8, YouTube cookies on its own domain, a rejected session's error kept"
+paths = ["prism-video/src/probe.rs", "prism-video/src/error.rs", "prism-video/src/lib.rs", "prism-video/tests/plan.rs", "prism-video/tests/cookies.rs"]
+
 [release_gates]
 standalone_test = "cargo test --manifest-path vendor/prism/Cargo.toml --locked"
 standalone_clippy = "cargo clippy --manifest-path vendor/prism/Cargo.toml --locked --all-targets"

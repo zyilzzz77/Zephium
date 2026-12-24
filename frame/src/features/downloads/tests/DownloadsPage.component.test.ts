@@ -82,6 +82,8 @@ const job = (patch: Partial<PrismJobView>): PrismJobView => ({
   format_preset: null,
   error: null,
   error_detail: null,
+  error_help: null,
+  sign_in: null,
   via_fallback: false,
   created_at: NOW,
   ...patch,

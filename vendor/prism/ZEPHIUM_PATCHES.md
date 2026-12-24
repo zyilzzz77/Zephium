@@ -112,6 +112,16 @@ What signs a download in stays with its origin (`headers_and_sources` in
 - `prism-testserver/src/server.rs`: the request log says whether that header
   arrived.
 
+What yt-dlp says is read whole (`prism-video/src/{probe,error,lib}.rs`):
+
+- `--encoding utf-8` goes with every call: the packaged `yt-dlp.exe` ignores
+  `PYTHONUTF8` and `PYTHONIOENCODING` and writes in the machine's code page.
+- Cookies read for any YouTube address (`youtu.be`, `music.`, `m.`) are written
+  for `.youtube.com`, where its sign-in belongs; `is_youtube` takes whole host
+  labels only.
+- When YouTube rejects the page's session and the retry signed out fails too,
+  the first error is kept and the second follows it (`SIGNED_OUT_RETRY`).
+
 Enforced by the Zephium adapter (`crates/zephium-prism`), not patched here:
 
 - `VideoOptions::cookies_from_browser` is never set: it would read other

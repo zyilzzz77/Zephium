@@ -663,6 +663,53 @@ impl super::EngineHost {
 /// Space, or has none.
 pub type PageCookiesDone = Box<dyn FnOnce(Option<String>) + Send>;
 
+/// Whether a page kept in `partition` may lend the cookies of the Space that
+/// stores in `profile`: only its own, and never a private one.
+#[cfg(target_os = "windows")]
+fn lends_cookies(partition: super::Partition, profile: ProfileId) -> bool {
+    partition.profile() == profile && !matches!(partition, super::Partition::Ephemeral(_))
+}
+
+#[cfg(target_os = "windows")]
+fn read_cookies(view: &wry::WebView, url: String, done: PageCookiesDone) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use windows::core::Interface as _;
+    use wry::WebViewExtWindows;
+    if web_url(Some(url.clone())).is_none() {
+        return done(None);
+    }
+    // SAFETY: the live controller of this view, on its UI thread.
+    let manager = unsafe { view.controller().CoreWebView2() }
+        .ok()
+        .and_then(|core| core.cast::<ICoreWebView2_2>().ok())
+        .and_then(|core| unsafe { core.CookieManager() }.ok());
+    let Some(manager) = manager else {
+        return done(None);
+    };
+    let slot = Rc::new(RefCell::new(Some(done)));
+    let callback = slot.clone();
+    let handler =
+        webview2_com::GetCookiesCompletedHandler::create(Box::new(move |status, cookies| {
+            if let Some(done) = callback.borrow_mut().take() {
+                let header = status
+                    .ok()
+                    .and(cookies)
+                    .and_then(|list| super::downloads::cookie_header(&list));
+                done(header);
+            }
+            Ok(())
+        }));
+    let value = windows_core::HSTRING::from(url.as_str());
+    // SAFETY: URL and handler outlive the call; the handler runs on this thread.
+    if unsafe { manager.GetCookies(windows_core::PCWSTR(value.as_ptr()), &handler) }.is_err() {
+        if let Some(done) = slot.borrow_mut().take() {
+            done(None);
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 impl super::EngineHost {
     pub(crate) fn page_cookies(
@@ -672,53 +719,40 @@ impl super::EngineHost {
         url: String,
         done: PageCookiesDone,
     ) {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
-        use windows::core::Interface as _;
-        use wry::WebViewExtWindows;
         let ours = self.partitions.get(&tab).is_some_and(|p| {
             p.profile() == expected && !matches!(p, super::Partition::Ephemeral(_))
         });
         let Some(view) = self.views.get(&tab).filter(|_| ours) else {
             return done(None);
         };
-        if web_url(Some(url.clone())).is_none() {
-            return done(None);
-        }
         // The page script's data is untrusted: a page could name any site.
         // Space cookies go only to the site the tab itself shows.
         let page = view.navigation.committed_snapshot().map(|(_, page)| page);
         if !page.as_deref().is_some_and(|page| same_site(page, &url)) {
             return done(None);
         }
-        // SAFETY: the live controller of this view, on its UI thread.
-        let manager = unsafe { view.view.controller().CoreWebView2() }
-            .ok()
-            .and_then(|core| core.cast::<ICoreWebView2_2>().ok())
-            .and_then(|core| unsafe { core.CookieManager() }.ok());
-        let Some(manager) = manager else {
-            return done(None);
-        };
-        let slot = Rc::new(RefCell::new(Some(done)));
-        let callback = slot.clone();
-        let handler =
-            webview2_com::GetCookiesCompletedHandler::create(Box::new(move |status, cookies| {
-                if let Some(done) = callback.borrow_mut().take() {
-                    let header = status
-                        .ok()
-                        .and(cookies)
-                        .and_then(|list| super::downloads::cookie_header(&list));
-                    done(header);
-                }
-                Ok(())
-            }));
-        let value = windows_core::HSTRING::from(url.as_str());
-        // SAFETY: URL and handler outlive the call; the handler runs on this thread.
-        if unsafe { manager.GetCookies(windows_core::PCWSTR(value.as_ptr()), &handler) }.is_err() {
-            if let Some(done) = slot.borrow_mut().take() {
-                done(None);
-            }
+        read_cookies(&view.view, url, done);
+    }
+
+    /// The same for an address the person gave: read through whichever page
+    /// of the Space is there, for they all share its one cookie store. Never
+    /// a private page's.
+    pub(crate) fn space_cookies(&mut self, profile: ProfileId, url: String, done: PageCookiesDone) {
+        let lends = |partition: &super::Partition| lends_cookies(*partition, profile);
+        let view = self
+            .partitions
+            .iter()
+            .filter(|(_, partition)| lends(partition))
+            .find_map(|(id, _)| self.views.get(id))
+            .or_else(|| {
+                self.spare
+                    .as_ref()
+                    .filter(|spare| lends(&spare.partition))
+                    .map(|spare| &spare.view)
+            });
+        match view {
+            Some(view) => read_cookies(&view.view, url, done),
+            None => done(None),
         }
     }
 
@@ -967,6 +1001,17 @@ mod tests {
             "https://user@www.youtube.com/"
         ));
         assert!(!same_site("file:///c:/x", "https://www.youtube.com/"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn only_a_spaces_own_ordinary_pages_lend_its_cookies() {
+        use super::super::Partition;
+        let (own, other) = (ProfileId::generate(), ProfileId::generate());
+        assert!(lends_cookies(Partition::Default(own), own));
+        assert!(lends_cookies(Partition::Persistent(own), own));
+        assert!(!lends_cookies(Partition::Persistent(other), own));
+        assert!(!lends_cookies(Partition::Ephemeral(own), own));
     }
 
     #[test]

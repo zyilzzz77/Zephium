@@ -9,12 +9,13 @@ const native = vi.hoisted(() => ({
   prism: vi.fn(),
   drag: vi.fn(),
   copy: vi.fn(),
+  rects: vi.fn(),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     downloadCall: native.call,
-    downloadIndicatorRects: async () => true,
+    downloadIndicatorRects: native.rects,
     prismDownloadAction: native.prism,
     prismThumbnail: async () => null,
     fileDrag: native.drag,
@@ -43,6 +44,10 @@ const entry = (more: Partial<DownloadIndicatorEntry>): DownloadIndicatorEntry =>
   can_open: true,
   can_reveal: true,
   can_hand_over: true,
+  can_retry: false,
+  error: null,
+  error_detail: null,
+  error_help: null,
   settled_ago_ms: 10,
   ...more,
 });
@@ -71,6 +76,10 @@ const running = entry({
   can_open: false,
   can_reveal: false,
   can_hand_over: false,
+  can_retry: false,
+  error: null,
+  error_detail: null,
+  error_help: null,
   settled_ago_ms: null,
 });
 
@@ -84,6 +93,7 @@ beforeEach(async () => {
     ]),
   });
   native.prism.mockResolvedValue(true);
+  native.rects.mockResolvedValue(true);
   native.drag.mockResolvedValue("dropped");
   native.copy.mockResolvedValue("copied");
   await page.viewport(1000, 720);
@@ -146,4 +156,52 @@ test("only a finished file is copied or dragged, past the threshold", async () =
     profile: "profile",
     id: "1",
   });
+});
+
+test("a refused video explains itself in the floating list and can be tried again", async () => {
+  native.call.mockResolvedValue({
+    kind: "indicator",
+    snapshot: {
+      ...snapshot([
+        entry({
+          id: "yt",
+          source: "prism",
+          site: "youtube",
+          filename: "clip.mp4",
+          state: "failed",
+          can_open: false,
+          can_reveal: false,
+          can_hand_over: false,
+          can_retry: true,
+          error: "sign_in_check",
+          error_detail: "[youtube] x: Sign in to confirm you’re not a bot",
+          error_help: { vpn: "Cloudflare WARP", proxy: false, sign_in: "off" },
+        }),
+      ]),
+      phase: "failed",
+      active_count: 0,
+      settled_ok: false,
+    },
+  });
+  const onsettings = vi.fn();
+  await render(DownloadIndicator, { profile: "profile", onsettings });
+  await page.getByRole("button", { name: /clip/ }).first().click();
+  await expect.element(page.getByText(/^Cloudflare WARP is on\. Turn it off/)).toBeVisible();
+  const words = page.getByText("[youtube] x: Sign in to confirm you’re not a bot");
+  await expect.element(words).not.toBeVisible();
+  // Opened, the list is taller, and so is the hole native leaves for it.
+  const tallest = () =>
+    Math.max(
+      ...(native.rects.mock.calls.at(-1)?.[0] ?? []).map((r: { height: number }) => r.height),
+    );
+  const before = tallest();
+  await page.getByText("Detail", { exact: true }).click();
+  await expect.element(words).toBeVisible();
+  await expect.poll(tallest).toBeGreaterThan(before);
+  await row("clip.mp4")
+    .getByRole("button", { name: /^Retry/ })
+    .click();
+  expect(native.prism).toHaveBeenCalledWith({ space_id: null, id: "yt", action: "resume" });
+  await page.getByRole("button", { name: "Open download settings" }).click();
+  expect(onsettings).toHaveBeenCalledOnce();
 });

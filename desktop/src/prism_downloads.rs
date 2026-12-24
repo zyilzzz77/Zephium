@@ -24,10 +24,10 @@ use zephium_engine::{
     GrabBlocked, GrabbedMedia, MediaGrabButtons, MediaGrabObserved, MediaIntentKind, WebviewEngine,
 };
 use zephium_prism::{
-    AudioBatch, AudioCollection, CollectionType, FileStart, MediaProbeView, MediaRefusal,
-    MediaSite, MediaStart, PageFile, PageSource, PostClip, PrismJobView, PrismManager, PrismProxy,
-    PrismProxyMode, PrismSettings, PrismStatus, PrismStorePort, ToolInstallProgress, ToolsView,
-    VideoPreset,
+    AudioBatch, AudioCollection, CollectionType, DownloadErrorHelp, FileStart, FreshSignIn,
+    MediaProbeView, MediaRefusal, MediaSite, MediaStart, PageFile, PageSource, PostClip,
+    PrismErrorCode, PrismJobView, PrismManager, PrismProxy, PrismProxyMode, PrismSettings,
+    PrismStatus, PrismStorePort, SignInUse, ToolInstallProgress, ToolsView, VideoPreset,
 };
 
 use crate::{authorize, emit_to_privileged, shutdown_started, CallerPolicy, APP_STORE, MAIN_LABEL};
@@ -35,6 +35,7 @@ use crate::{authorize, emit_to_privileged, shutdown_started, CallerPolicy, APP_S
 pub(crate) mod fallback;
 mod images;
 mod indicator;
+mod network;
 
 const EVENT_JOB: &str = "zephium:prism-job";
 const EVENT_TOOLS: &str = "zephium:prism-tools";
@@ -180,6 +181,8 @@ pub(crate) enum PrismNoticeKind {
     MediaStarted,
     /// Sound alone: songs looked up by name, or a video's audio.
     AudioStarted,
+    /// Started without the YouTube sign-in the Space lends: none was read.
+    SignInUnread,
     FileTakenOver,
     NeedsTools,
     Refused,
@@ -228,10 +231,13 @@ fn emit_notice(notice: PrismNotice) {
     }
 }
 
-/// Says that `job` began; sound alone is never called a video.
+/// Says that `job` began; sound alone is never called a video, and a sign-in
+/// that was wanted but could not be read is not passed over.
 fn started_notice(job: &PrismJobView, title: Option<String>) -> PrismNotice {
     PrismNotice {
-        kind: if job.is_audio() {
+        kind: if job.sign_in == Some(SignInUse::Unread) {
+            PrismNoticeKind::SignInUnread
+        } else if job.is_audio() {
             PrismNoticeKind::AudioStarted
         } else {
             PrismNoticeKind::MediaStarted
@@ -426,6 +432,7 @@ pub(crate) fn init(app: AppHandle, data_dir: &std::path::Path) {
         Arc::new(emit_job),
     );
     fallback::install(&manager);
+    manager.set_network_watch(Arc::new(network::seen));
     if MANAGER.set(manager).is_err() {
         return;
     }
@@ -1031,7 +1038,55 @@ fn started(job: Option<zephium_prism::PrismJobView>) -> PrismStartResult {
     }
 }
 
-/// The tab's Space cookies for `url`, when the Space allows it.
+/// Where YouTube keeps its sign-in.
+const YOUTUBE_HOME: &str = "https://www.youtube.com/";
+
+/// Whether a `Cookie` header holds a YouTube sign-in, by its names alone.
+fn signed_in_to_youtube(header: &str) -> bool {
+    header
+        .split(';')
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(name, value)| {
+            !value.trim().is_empty()
+                && matches!(
+                    name.trim(),
+                    "LOGIN_INFO" | "SAPISID" | "__Secure-1PAPISID" | "__Secure-3PAPISID"
+                )
+        })
+}
+
+/// What a download is told of the Space's YouTube sign-in.
+fn sign_in_use(site: MediaSite, wanted: bool, cookies: Option<&str>) -> Option<SignInUse> {
+    (site == MediaSite::Youtube).then(|| match cookies {
+        _ if !wanted => SignInUse::Off,
+        Some(header) if signed_in_to_youtube(header) => SignInUse::Sent,
+        _ => SignInUse::Unread,
+    })
+}
+
+/// Starts a stopped job again with the Space's settings and sign-in as they
+/// are now: the person may have changed either because of how it failed.
+async fn resume_job(manager: &'static PrismManager, profile: ProfileId, id: &str) -> bool {
+    let fresh = match manager.signs_in_again(profile, id) {
+        None => None,
+        Some((url, asked)) => {
+            let site = zephium_prism::media_site(&url);
+            let wanted = asked || settings_for(profile).space_cookies_for(site);
+            // The person asks, for a row they see: no page has a say in it.
+            let cookies = space_cookies(profile, None, url.as_str(), wanted).await;
+            Some(FreshSignIn {
+                state: sign_in_use(site, wanted, cookies.as_deref()),
+                cookies,
+                user_agent: None,
+            })
+        }
+    };
+    manager.resume_with(profile, id, fresh).is_ok()
+}
+
+/// The Space's cookies for `url`, when it allows them: those of `tab`, while
+/// it shows that site, or for an address the person gave (`None`) the
+/// Space's own.
 async fn space_cookies(
     profile: ProfileId,
     tab: Option<ItemId>,
@@ -1043,17 +1098,25 @@ async fn space_cookies(
     if !wanted || !matches!(site, Ok(site) if site != MediaSite::Spotify) {
         return None;
     }
+    // Read over https, they would go with a plain address in the open.
+    if !url.starts_with("https://") {
+        return None;
+    }
+    // YouTube signs in on one domain, whichever of its hosts is asked about.
+    let url = if matches!(site, Ok(MediaSite::Youtube)) {
+        YOUTUBE_HOME
+    } else {
+        url
+    };
     let engine = ENGINE.get()?.upgrade()?;
-    let tab = tab?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    engine.page_cookies(
-        tab,
-        profile,
-        url.to_string(),
-        Box::new(move |header| {
-            let _ = tx.send(header);
-        }),
-    );
+    let done = Box::new(move |header| {
+        let _ = tx.send(header);
+    });
+    match tab {
+        Some(tab) => engine.page_cookies(tab, profile, url.to_string(), done),
+        None => engine.space_cookies(profile, url.to_string(), done),
+    }
     tokio::time::timeout(COOKIE_TIMEOUT, rx).await.ok()?.ok()?
 }
 
@@ -1090,6 +1153,8 @@ async fn quick_download(
         preset: preset.unwrap_or(settings.default_video_quality),
         page_title: media.title.clone(),
         thumbnail_url: media.thumbnail_url.clone(),
+        sign_in: sign_in_use(site, settings.space_cookies_for(site), cookies.as_deref()),
+        sign_in_asked: false,
         cookies,
         user_agent,
         subtitles: settings.subtitles,
@@ -1286,9 +1351,12 @@ pub(crate) async fn prism_download_action(
     };
     let profile = info.storage_profile;
     let id = input.id;
+    if matches!(input.action, PrismJobAction::Resume) {
+        return resume_job(manager, profile, &id).await;
+    }
     tauri::async_runtime::spawn_blocking(move || match input.action {
         PrismJobAction::Pause => manager.pause(profile, &id).is_ok(),
-        PrismJobAction::Resume => manager.resume(profile, &id).is_ok(),
+        PrismJobAction::Resume => false,
         PrismJobAction::Cancel => manager.cancel(profile, &id).is_ok(),
         PrismJobAction::Remove => manager.remove(profile, &id).is_ok(),
         PrismJobAction::OpenFile | PrismJobAction::ShowInFolder => {
@@ -1414,10 +1482,16 @@ pub(crate) async fn prism_downloads_bulk(
         return false;
     };
     let profile = info.storage_profile;
+    if matches!(action, PrismBulkAction::ResumeAll) {
+        for id in manager.resumable(profile) {
+            let _ = resume_job(manager, profile, &id).await;
+        }
+        return true;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         match action {
             PrismBulkAction::PauseAll => manager.pause_all(profile),
-            PrismBulkAction::ResumeAll => manager.resume_all(profile),
+            PrismBulkAction::ResumeAll => {}
             PrismBulkAction::ClearFinished => {
                 manager.clear_finished(profile);
             }
@@ -1582,6 +1656,9 @@ pub(crate) enum PrismProbeResult {
         /// What the video tool said, made safe to show (never cookies,
         /// tokens or local paths).
         detail: Option<String>,
+        /// What it comes down to, and what to look at.
+        error: Option<PrismErrorCode>,
+        help: Option<DownloadErrorHelp>,
         /// The Space's fallback API may try this TikTok or Instagram post.
         fallback_available: bool,
     },
@@ -1604,6 +1681,8 @@ pub(crate) async fn prism_media_probe(
     let refused = |reason| PrismProbeResult::Refused {
         reason,
         detail: None,
+        error: None,
+        help: None,
         fallback_available: false,
     };
     if !allowed(&caller, "prism_media_probe") {
@@ -1623,6 +1702,11 @@ pub(crate) async fn prism_media_probe(
         input.use_space_cookies,
     )
     .await;
+    let sign_in = sign_in_use(
+        zephium_prism::media_site(&url),
+        input.use_space_cookies,
+        cookies.as_deref(),
+    );
     let agent = tab_user_agent(info.storage_profile, tab, zephium_prism::media_site(&url)).await;
     match manager
         .probe_media(
@@ -1641,6 +1725,10 @@ pub(crate) async fn prism_media_probe(
                     &url,
                     failure.detail.as_deref(),
                 ),
+            help: manager
+                .help_with_probe(info.storage_profile, &failure, sign_in)
+                .await,
+            error: failure.code,
             reason: failure.reason,
             detail: failure.detail,
         },
@@ -1730,7 +1818,8 @@ pub(crate) async fn prism_media_download(
     };
     let tab = input.tab_id.as_deref().and_then(ItemId::parse);
     let cookies = space_cookies(profile, tab, url.as_str(), input.use_space_cookies).await;
-    let user_agent = tab_user_agent(profile, tab, zephium_prism::media_site(&url)).await;
+    let site = zephium_prism::media_site(&url);
+    let user_agent = tab_user_agent(profile, tab, site).await;
     let start = MediaStart {
         url,
         dir,
@@ -1741,6 +1830,8 @@ pub(crate) async fn prism_media_download(
             .as_deref()
             .and_then(|t| zephium_prism::validate_url(t).ok())
             .map(|u| u.to_string()),
+        sign_in: sign_in_use(site, input.use_space_cookies, cookies.as_deref()),
+        sign_in_asked: input.use_space_cookies,
         cookies,
         user_agent,
         subtitles: input.subtitles,
@@ -1933,6 +2024,8 @@ mod tests {
             format_preset: None,
             error: None,
             error_detail: None,
+            error_help: None,
+            sign_in: None,
             via_fallback: false,
             created_at: 0.0,
         };
@@ -2194,6 +2287,58 @@ mod tests {
         let url = "https://open.spotify.com/track/1";
         let got = space_cookies(ProfileId::generate(), Some(ItemId::generate()), url, true).await;
         assert_eq!(got, None);
+    }
+
+    #[tokio::test]
+    async fn a_plain_address_never_takes_a_sign_in_along() {
+        let source = include_str!("prism_downloads.rs");
+        let body = source.split("async fn space_cookies(").nth(1).unwrap();
+        let refusal = body.find("starts_with(\"https://\")").unwrap();
+        assert!(refusal < body.find("ENGINE.get()").unwrap());
+        let url = "http://www.youtube.com/watch?v=abc";
+        for tab in [None, Some(ItemId::generate())] {
+            assert_eq!(
+                space_cookies(ProfileId::generate(), tab, url, true).await,
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_youtube_sign_in_is_known_by_its_cookies_names() {
+        for (header, use_) in [
+            (Some("PREF=1; LOGIN_INFO=x"), SignInUse::Sent),
+            (Some("SAPISID=x"), SignInUse::Sent),
+            // What YouTube gives every visitor is no sign-in.
+            (
+                Some("VISITOR_INFO1_LIVE=x; PREF=LOGIN_INFO"),
+                SignInUse::Unread,
+            ),
+            (Some("LOGIN_INFO="), SignInUse::Unread),
+            (None, SignInUse::Unread),
+        ] {
+            assert_eq!(sign_in_use(MediaSite::Youtube, true, header), Some(use_));
+            assert_eq!(
+                sign_in_use(MediaSite::Youtube, false, header),
+                Some(SignInUse::Off)
+            );
+            for site in [MediaSite::Spotify, MediaSite::Instagram] {
+                assert_eq!(sign_in_use(site, true, header), None);
+            }
+        }
+    }
+
+    #[test]
+    fn every_way_to_start_again_reads_the_sign_in_anew() {
+        let source = include_str!("prism_downloads.rs");
+        let code = source.split("mod tests {").next().unwrap();
+        // Neither the row's button nor the one for all of them goes past it.
+        assert_eq!(
+            code.matches("resume_job(manager, profile, &id).await")
+                .count(),
+            2
+        );
+        assert!(!code.contains("manager.resume(") && !code.contains("manager.resume_all("));
     }
 
     #[test]

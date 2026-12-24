@@ -62,6 +62,9 @@ pub enum VideoError {
 
 pub type Result<T, E = VideoError> = std::result::Result<T, E>;
 
+/// What stands in a message between a rejected session's error and that of the retry without it.
+pub const SIGNED_OUT_RETRY: &str = "tried signed out";
+
 impl VideoError {
     /// True when the failure is the user's cancellation rather than an error.
     pub fn is_cancelled(&self) -> bool {
@@ -83,6 +86,26 @@ impl VideoError {
                 || m.contains("requested format is not available")
                 || m.contains("cookies are no longer valid")
         })
+    }
+
+    /// Zephium patch: this error came from the retry signed out after YouTube rejected the
+    /// page's session with `first`. That one is what went wrong; the retry's only follows it.
+    pub fn after_rejected_session(self, first: &VideoError) -> VideoError {
+        match (self, first) {
+            (
+                VideoError::ToolFailed { message, .. },
+                VideoError::ToolFailed {
+                    tool,
+                    code,
+                    message: why,
+                },
+            ) => VideoError::ToolFailed {
+                tool: *tool,
+                code: *code,
+                message: format!("{why} ({SIGNED_OUT_RETRY}: {message})"),
+            },
+            (e, _) => e,
+        }
     }
 
     /// This error came from the retry without browser cookies after `first` (a cookie read

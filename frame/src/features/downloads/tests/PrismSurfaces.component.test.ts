@@ -131,6 +131,8 @@ const job = (patch: Partial<PrismJobView>): PrismJobView => ({
   format_preset: null,
   error: null,
   error_detail: null,
+  error_help: null,
+  sign_in: null,
   created_at: 2,
   ...patch,
 });
@@ -365,7 +367,7 @@ test("a failed read says what the video tool said and can be tried again", async
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 });
 
-test("a failed job shows the tool's reason on the Downloads page", async () => {
+test("a failed job keeps the tool's own words behind Detail", async () => {
   native.list.mockResolvedValue({
     space_id: "01J000000000000000000000S1",
     space_name: "Work",
@@ -385,7 +387,10 @@ test("a failed job shows the tool's reason on the Downloads page", async () => {
     ],
   });
   render(PrismDownloads, { profile: "01J000000000000000000000SP" });
-  await expect.element(page.getByText("Video tool: HTTP Error 403: Forbidden")).toBeVisible();
+  const words = page.getByText("HTTP Error 403: Forbidden");
+  await expect.element(words).not.toBeVisible();
+  await page.getByText("Detail", { exact: true }).click();
+  await expect.element(words).toBeVisible();
 });
 
 test("the start notice's Open Downloads hands over to the Downloads page", async () => {
@@ -646,3 +651,79 @@ test.each([480, 640, 800])(
     }
   },
 );
+
+const REFUSED = "[youtube] x: Sign in to confirm you’re not a bot. Use --cookies-from-browser";
+const turnedAway = (patch: Partial<PrismJobView>) =>
+  native.list.mockResolvedValue({
+    space_id: "01J000000000000000000000S1",
+    space_name: "Work",
+    storage_profile: "01J000000000000000000000SP",
+    settings,
+    folder: null,
+    jobs: [
+      job({
+        id: "f",
+        kind: "media",
+        status: "failed",
+        error: "sign_in_check",
+        error_detail: REFUSED,
+        media_site: "youtube",
+        file_name: "clip.mp4",
+        segments: [],
+        ...patch,
+      }),
+    ],
+  });
+
+test("a check for bots says what to turn off, and leads to the sign-in", async () => {
+  turnedAway({ error_help: { vpn: "Cloudflare WARP", proxy: false, sign_in: "off" } });
+  const openSettings = vi.fn();
+  render(PrismDownloads, { profile: "01J000000000000000000000SP", openSettings });
+  await expect.element(page.getByText(/^Cloudflare WARP is on\. Turn it off/)).toBeVisible();
+  await expect.element(page.getByText(/Sign in to YouTube in this Space/)).toBeVisible();
+  // yt-dlp's advice for a command line is not the person's.
+  await expect.element(page.getByText(REFUSED)).not.toBeVisible();
+  await page.getByRole("button", { name: "Open download settings" }).click();
+  expect(openSettings).toHaveBeenCalledOnce();
+  await page.getByRole("button", { name: /^Retry/ }).click();
+  expect(native.action).toHaveBeenCalledWith({
+    space_id: expect.anything(),
+    id: "f",
+    action: "resume",
+  });
+});
+
+test("a song's failure speaks of the network only", async () => {
+  turnedAway({ media_site: "spotify", error_help: { vpn: null, proxy: false, sign_in: null } });
+  render(PrismDownloads, { profile: "01J000000000000000000000SP", openSettings: vi.fn() });
+  await expect.element(page.getByText(/^If Cloudflare WARP, a VPN/)).toBeVisible();
+  await expect.element(page.getByText(/without any sign-in/)).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Open download settings" }))
+    .not.toBeInTheDocument();
+});
+
+test("a download without the sign-in it was to have says so", async () => {
+  turnedAway({ status: "downloading", error: null, error_detail: null, sign_in: "unread" });
+  render(PrismDownloads, { profile: "01J000000000000000000000SP" });
+  await expect.element(page.getByText(/without your YouTube sign-in/)).toBeVisible();
+});
+
+test("the picker explains a refused video the same way", async () => {
+  native.probe.mockResolvedValue({
+    kind: "refused",
+    reason: "failed",
+    detail: REFUSED,
+    error: "sign_in_check",
+    help: { vpn: null, proxy: true, sign_in: "unread" },
+    fallback_available: false,
+  });
+  const onsettings = vi.fn();
+  render(QualityPicker, { onsettings });
+  prism.openPicker(media, "tab");
+  await expect.element(page.getByText(/^A proxy is on\./)).toBeVisible();
+  await expect.element(page.getByText(/sign-in couldn't be read/)).toBeVisible();
+  await expect.element(page.getByText(REFUSED)).not.toBeVisible();
+  await page.getByRole("button", { name: "Open download settings" }).click();
+  expect(onsettings).toHaveBeenCalledOnce();
+});

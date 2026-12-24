@@ -33,6 +33,7 @@
   import { everyWhileVisible } from "$shared/lib/visible-interval";
   import { copyFile, fileDrag } from "$session/file-handoff";
   import * as notices from "$session/notice.svelte";
+  import DownloadTrouble from "./DownloadTrouble.svelte";
   import FileGlyph from "./FileGlyph.svelte";
   import SegmentStrip from "./SegmentStrip.svelte";
   import Thumbnail from "./Thumbnail.svelte";
@@ -52,8 +53,13 @@
   } from "../lib/prism-format";
 
   /** The Space whose downloads show; changing it reloads the list.
-   *  `openLimit` opens Settings at the speed limit. */
-  let { profile, openLimit }: { profile: string; openLimit?: () => void } = $props();
+   *  `openLimit` opens Settings at the speed limit, `openSettings` at the
+   *  downloads. */
+  let {
+    profile,
+    openLimit,
+    openSettings,
+  }: { profile: string; openLimit?: () => void; openSettings?: () => void } = $props();
 
   $effect(() => {
     void profile;
@@ -224,9 +230,16 @@
             >{m.prism_fallback_badge()}</span
           >{/if}<span class="facts">{jobLine(job)}</span>
       </span>
-      {#if job.status === "failed" && job.error_detail}<span class="detail" title={job.error_detail}
-          >{m.prism_job_error_detail({ detail: job.error_detail })}</span
+      {#if unfinished && job.sign_in === "unread"}<span class="note"
+          >{m.prism_notice_sign_in_unread()}</span
         >{/if}
+      {#if job.status === "failed"}<DownloadTrouble
+          error={job.error}
+          detail={job.error_detail}
+          help={job.error_help}
+          site={job.media_site}
+          onsettings={openSettings}
+        />{/if}
     </span>
     <span class="actions">
       {#if isRunning(job)}<IconButton
@@ -801,16 +814,10 @@
     color: var(--color-soft-lemon-ink);
   }
 
-  /* What failed, said once and plainly under the row. */
-  .detail {
-    padding: 4px 8px;
-    border-inline-start: 2px solid var(--color-danger);
-    border-radius: var(--radius-inset);
-    background: var(--color-fill);
+  .note {
     color: var(--color-muted);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    overflow-wrap: anywhere;
+    font-size: 11.5px;
+    line-height: 1.45;
   }
 
   .actions {

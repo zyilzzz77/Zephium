@@ -590,6 +590,17 @@ Space's verified folder. That name is page text too: the host builds it again fr
 the cleaned names, turns `/` and `\` into `-`, removes what Windows reserves, and
 keeps it to 80 characters, so it is always one directory and never a path.
 
+**The Space's sign-in for a video.** Cookies go to yt-dlp only where the Space lends
+them, YouTube's by a switch of its own that ships off. For an address a page named they
+are read through that tab, and only while it shows that site. For one the person gave,
+by pasting it or by starting a stopped job again, they are read from the Space's own
+store through any of its pages (`EngineHost::space_cookies`); a private page never lends
+any, nor does one of another Space. Starting again reads the setting and the cookies
+anew. Whether they hold a sign-in is told by their names, and one that was wanted but not
+found is said. When a site turns a download away, the names of the network adapters that
+are up and the proxy setting are looked at once, on this machine, to say what may be the
+cause; neither is stored or sent.
+
 **Media saved without yt-dlp.** yt-dlp reads every page and names every stream. A
 stream that is one whole MP4 file on an `https` address may then be fetched by the
 Prism engine, through the Space's proxy, connections and speed limit. A stream that

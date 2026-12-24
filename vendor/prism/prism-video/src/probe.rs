@@ -28,6 +28,9 @@ pub struct ToolPaths {
 /// browser cookies.
 pub fn global_args(tools: &ToolPaths, opts: &VideoOptions, url: &str) -> Vec<String> {
     let mut a = vec!["--ignore-config".to_string()];
+    // Zephium patch: the packaged yt-dlp heeds no `PYTHONUTF8`; it wrote what it says in the
+    // machine's own code page, which is no UTF-8.
+    a.extend(["--encoding".to_string(), "utf-8".to_string()]);
     if let Some(ff) = &tools.ffmpeg {
         // Pass the directory when ffprobe sits next to ffmpeg so yt-dlp finds both.
         let dir = ff.parent();
@@ -72,7 +75,11 @@ pub(crate) fn is_youtube(url: &str) -> bool {
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
         .is_some_and(|h| {
-            h == "youtu.be" || h.ends_with("youtube.com") || h.ends_with("youtube-nocookie.com")
+            h == "youtu.be"
+                || ["youtube.com", "youtube-nocookie.com"].iter().any(|site| {
+                    h.strip_suffix(site)
+                        .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+                })
         })
 }
 
@@ -165,7 +172,12 @@ pub fn probe_args(url: &str, ctx: &RequestContext) -> Vec<String> {
 pub fn netscape_cookies(url: &str, cookie_header: &str, expires_unix: i64) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
     let host = u.host_str()?.to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host);
+    // Zephium patch: YouTube signs in on youtube.com, whichever of its hosts was asked about.
+    let host = if is_youtube(url) {
+        "youtube.com"
+    } else {
+        host.strip_prefix("www.").unwrap_or(&host)
+    };
     let domain = if host.parse::<std::net::IpAddr>().is_ok() {
         host.to_string()
     } else {

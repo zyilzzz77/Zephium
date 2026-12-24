@@ -250,6 +250,31 @@ pub enum IndicatorSource {
     Prism,
 }
 
+/// What became of the Space's sign-in for a download that may use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInUse {
+    /// The Space does not lend it.
+    Off,
+    /// Lent, but there was none to read: signed out, or no page of the
+    /// Space is open to read it through.
+    Unread,
+    Sent,
+    /// Sent, and the site would not have it.
+    Rejected,
+}
+
+/// What may stand between a download and a site that turned it away. Looked
+/// up once, on this machine, when that happens.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DownloadErrorHelp {
+    /// The VPN or tunnel that is up, by its name.
+    pub vpn: Option<String>,
+    /// The Space's or the system's proxy is on.
+    pub proxy: bool,
+    pub sign_in: Option<SignInUse>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DownloadIndicatorEntry {
     pub id: String,
@@ -276,6 +301,13 @@ pub struct DownloadIndicatorEntry {
     pub can_reveal: bool,
     /// The file is whole and in place: it may be dragged out or copied.
     pub can_hand_over: bool,
+    /// The download manager may start a failed one again.
+    pub can_retry: bool,
+    /// Why the download manager's failed, by its error's name.
+    pub error: Option<String>,
+    /// What the video tool said, made safe to show.
+    pub error_detail: Option<String>,
+    pub error_help: Option<DownloadErrorHelp>,
     /// How long ago it settled; none while it runs.
     #[specta(type = f64)]
     pub settled_ago_ms: Option<u64>,
@@ -709,6 +741,10 @@ impl IndicatorTracker {
                 can_open: false,
                 can_reveal: false,
                 can_hand_over: false,
+                can_retry: false,
+                error: None,
+                error_detail: None,
+                error_help: None,
                 settled_ago_ms: None,
             });
         }
@@ -746,6 +782,10 @@ impl IndicatorTracker {
                 can_reveal: entry.state == IndicatorEntryState::Completed && entry.has_destination,
                 can_hand_over: entry.state == IndicatorEntryState::Completed
                     && entry.has_destination,
+                can_retry: false,
+                error: None,
+                error_detail: None,
+                error_help: None,
                 settled_ago_ms: Some(
                     u64::try_from(now.saturating_duration_since(entry.finished_at).as_millis())
                         .unwrap_or(u64::MAX),
@@ -883,6 +923,10 @@ mod tests {
             can_open: false,
             can_reveal: false,
             can_hand_over: false,
+            can_retry: false,
+            error: None,
+            error_detail: None,
+            error_help: None,
             settled_ago_ms,
         }
     }

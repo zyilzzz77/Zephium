@@ -9,6 +9,7 @@
     FolderOpenIcon,
     PauseIcon,
     PlayIcon,
+    Refresh01Icon,
     Tick02Icon,
   } from "@hugeicons/core-free-icons";
   import {
@@ -29,9 +30,11 @@
   import * as m from "$shared/i18n/messages";
   import { copyFile, fileDrag } from "$session/file-handoff";
   import * as notices from "$session/notice.svelte";
+  import DownloadTrouble from "./DownloadTrouble.svelte";
   import FileGlyph from "./FileGlyph.svelte";
   import Thumbnail from "./Thumbnail.svelte";
   import { siteName } from "../lib/prism.svelte";
+  import { errorText } from "../lib/prism-errors";
   import {
     formatIndicatorMeta,
     indicatorPercent,
@@ -50,7 +53,13 @@
     profile,
     prompt,
     onviewall,
-  }: { profile: string; prompt?: Snippet; onviewall?: () => void } = $props();
+    onsettings,
+  }: {
+    profile: string;
+    prompt?: Snippet;
+    onviewall?: () => void;
+    onsettings?: () => void;
+  } = $props();
 
   type Display = "hidden" | "idle" | "downloading" | "completed" | "failed";
   type PillState =
@@ -67,6 +76,8 @@
   type IndicatorRect = { x: number; y: number; width: number; height: number; radius: number };
 
   const POLL_MS = 220;
+  /** How long a failure with something to try stays, whatever is chosen. */
+  const TROUBLE_MS = 12_000;
   const HOVER_CLOSE_MS = 160;
   const EXIT_MS = 160;
   const EDGE_INSET = 14;
@@ -217,7 +228,9 @@
   let holdDuration = $derived.by<number | null>(() => {
     if (completion === "manual") return null;
     const seconds = Number(completion);
-    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 3000;
+    const chosen = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 3000;
+    const troubled = snapshot?.phase === "failed" && snapshot.entries[0]?.error_help;
+    return troubled ? Math.max(chosen, TROUBLE_MS) : chosen;
   });
   let settledVisible = $derived(
     settledKey !== "" && dismissedKey !== settledKey && holdExpiredKey !== settledKey,
@@ -442,7 +455,9 @@
       return size ? `${m.download_indicator_saved()} • ${size}` : m.download_indicator_saved();
     }
     if (viewDisplay === "failed") {
-      return settledEntry?.state === "cancelled" ? m.download_cancelled() : m.download_failed();
+      return settledEntry?.state === "cancelled"
+        ? m.download_cancelled()
+        : (errorText(settledEntry?.error) ?? m.download_failed());
     }
     return m.download_empty();
   });
@@ -457,7 +472,7 @@
   function entryMeta(entry: DownloadIndicatorEntry): string {
     if (cancellingIds.has(entry.id)) return m.download_cancelling();
     if (entry.state === "completed") return formatDownloadBytes(String(entry.received ?? 0));
-    if (entry.state === "failed") return m.download_failed();
+    if (entry.state === "failed") return errorText(entry.error) ?? m.download_failed();
     if (entry.state === "cancelled") return m.download_cancelled();
     return formatIndicatorMeta({
       state: entry.state,
@@ -663,6 +678,8 @@
     observer.observe(rootEl);
     window.addEventListener("resize", scheduleMeasure);
     window.visualViewport?.addEventListener("resize", scheduleMeasure);
+    // The list grows with what is opened in it.
+    if (panelEl) observer.observe(panelEl);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", scheduleMeasure);
@@ -963,6 +980,18 @@
                         <Icon icon={PlayIcon} size={12} strokeWidth={2.2} />
                       </button>
                     {/if}
+                    {#if entry.can_retry}
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        aria-label={m.prism_action_retry({ name: entry.filename })}
+                        title={m.prism_action_retry({ name: entry.filename })}
+                        disabled={actionBusy}
+                        onclick={() => void actOn(entry, "resume")}
+                      >
+                        <Icon icon={Refresh01Icon} size={12} strokeWidth={2.2} />
+                      </button>
+                    {/if}
                     {#if entry.can_hand_over}
                       <button
                         type="button"
@@ -1028,6 +1057,22 @@
                     {/if}
                   {/if}
                 </span>
+                {#if entry.state === "failed" && (entry.error_detail || entry.error)}<div
+                    class="row-trouble"
+                  >
+                    <DownloadTrouble
+                      error={entry.error}
+                      detail={entry.error_detail}
+                      help={entry.error_help}
+                      site={entry.site}
+                      onsettings={onsettings &&
+                        (() => {
+                          panelPinned = false;
+                          hovered = false;
+                          onsettings();
+                        })}
+                    />
+                  </div>{/if}
               </li>
             {/each}
           </ul>
@@ -1505,8 +1550,14 @@
   }
 
   /* A held file asks first: the question in full, its two answers below. */
-  .row[data-state="held"] {
+  .row[data-state="held"],
+  .row[data-state="failed"] {
     flex-wrap: wrap;
+  }
+
+  .row-trouble {
+    flex-basis: 100%;
+    min-width: 0;
   }
 
   .row-ask {

@@ -2567,6 +2567,29 @@ impl WebviewEngine {
         }
     }
 
+    /// Answers once with the `Cookie` header for `url` of the Space whose
+    /// pages keep their data in `storage_profile`, for an address the person
+    /// gave rather than a page. `None` for a private Space, one without a
+    /// page loaded, or off Windows.
+    pub fn space_cookies(
+        &self,
+        storage_profile: zephium_core::ids::ProfileId,
+        url: String,
+        done: PageCookiesDone,
+    ) {
+        #[cfg(target_os = "windows")]
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| host.space_cookies(storage_profile, url, done),
+        );
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (storage_profile, url);
+            done(None);
+        }
+    }
+
     /// Answers once with the User-Agent a tab of `storage_profile` sends,
     /// read from its native settings; `None` for a private tab, another
     /// Space's tab, a closed one, or off Windows.

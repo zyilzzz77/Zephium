@@ -24,10 +24,10 @@ use zephium_store::PrismJobRecord;
 
 use crate::direct::{DirectStream, Fetched};
 use crate::lookup::{audio_job, found_video, search_job, stem, AudioStart};
-use crate::manager::{view_segments, Inner, PrismManager};
+use crate::manager::{view_segments, Failure, Inner, NetworkSeen, PrismManager};
 use crate::policy::{media_site, tiktok_photo_post, validate_url, MediaSite};
 use crate::settings::{PrismSettings, VideoPreset};
-use crate::view::{PrismErrorCode, PrismJobView, PrismStatus};
+use crate::view::{DownloadErrorHelp, PrismErrorCode, PrismJobView, PrismStatus, SignInUse};
 
 /// A media download to queue.
 #[derive(Clone)]
@@ -39,6 +39,11 @@ pub struct MediaStart {
     pub thumbnail_url: Option<String>,
     /// `Cookie` header value of the Space for the page, when enabled.
     pub cookies: Option<String>,
+    /// What became of the Space's YouTube sign-in; none on other sites.
+    pub sign_in: Option<SignInUse>,
+    /// The person asked for the sign-in with this one, whatever the Space's
+    /// setting says.
+    pub sign_in_asked: bool,
     /// The tab's own browser User-Agent (TikTok and Instagram bind their
     /// session cookies to it).
     pub user_agent: Option<String>,
@@ -270,6 +275,8 @@ pub enum MediaRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeFailure {
     pub reason: MediaRefusal,
+    /// What the video tool's failure comes down to, when it failed.
+    pub code: Option<PrismErrorCode>,
     /// A safe one-line account (see [`crate::view::error_detail`]).
     pub detail: Option<String>,
 }
@@ -278,6 +285,7 @@ impl From<MediaRefusal> for ProbeFailure {
     fn from(reason: MediaRefusal) -> Self {
         Self {
             reason,
+            code: None,
             detail: None,
         }
     }
@@ -532,6 +540,7 @@ async fn probe_any(
                 None => {
                     return Err(ProbeFailure {
                         reason: MediaRefusal::Failed,
+                        code: Some(PrismErrorCode::from_video(&error)),
                         detail: PrismErrorCode::detail_of_video(&error),
                     })
                 }
@@ -551,10 +560,55 @@ async fn probe_info(
         (Probe::Video(info), ctx) => Ok((*info, ctx)),
         (Probe::Playlist(list), _) => Err(ProbeFailure {
             reason: MediaRefusal::Unsupported,
+            code: None,
             detail: (!slides_of(&list.entries).is_empty()).then(|| {
                 "This post has several items: use its Download button to save them all".to_string()
             }),
         }),
+    }
+}
+
+/// What to look at once a site turned a download away; none for any other
+/// failure. This is the only time the network is looked at.
+async fn help_with(
+    inner: &Arc<Inner>,
+    profile: ProfileId,
+    code: PrismErrorCode,
+    sign_in: Option<SignInUse>,
+    said: Option<&str>,
+) -> Option<DownloadErrorHelp> {
+    if !code.turned_away() {
+        return None;
+    }
+    let seen = match inner.network.get().cloned() {
+        Some(watch) => tokio::task::spawn_blocking(move || watch(profile))
+            .await
+            .unwrap_or_default(),
+        None => NetworkSeen::default(),
+    };
+    let rejected = said.is_some_and(|said| said.contains(prism_video::SIGNED_OUT_RETRY));
+    Some(DownloadErrorHelp {
+        vpn: seen.vpn,
+        proxy: seen.proxy,
+        sign_in: sign_in.map(|used| match used {
+            SignInUse::Sent if rejected => SignInUse::Rejected,
+            used => used,
+        }),
+    })
+}
+
+async fn failure_of(
+    inner: &Arc<Inner>,
+    profile: ProfileId,
+    error: &prism_video::VideoError,
+    sign_in: Option<SignInUse>,
+) -> Failure {
+    let code = PrismErrorCode::from_video(error);
+    let said = error.to_string();
+    Failure {
+        code,
+        detail: PrismErrorCode::detail_of_video(error),
+        help: help_with(inner, profile, code, sign_in, Some(&said)).await,
     }
 }
 
@@ -582,10 +636,10 @@ pub(crate) async fn run(
             if cancelled {
                 Err(None)
             } else {
-                Err(Some((
-                    PrismErrorCode::Unsupported,
-                    Some(TIKTOK_PHOTO_DETAIL.to_string()),
-                )))
+                Err(Some(Failure {
+                    detail: Some(TIKTOK_PHOTO_DETAIL.to_string()),
+                    ..PrismErrorCode::Unsupported.into()
+                }))
             },
         );
         if !cancelled {
@@ -606,14 +660,26 @@ pub(crate) async fn run(
                 MediaRefusal::ToolsMissing => PrismErrorCode::ToolsMissing,
                 MediaRefusal::Drm => PrismErrorCode::Drm,
                 MediaRefusal::Unsupported | MediaRefusal::InvalidUrl => PrismErrorCode::Unsupported,
-                MediaRefusal::Failed => PrismErrorCode::ToolFailed,
+                MediaRefusal::Failed => failure.code.unwrap_or(PrismErrorCode::ToolFailed),
             };
             let cancelled = token.is_cancelled();
             let message = failure.detail.clone().unwrap_or_default();
             let outcome = if cancelled {
                 Err(None)
             } else {
-                Err(Some((code, failure.detail)))
+                let help = help_with(
+                    &inner,
+                    profile,
+                    code,
+                    start.sign_in,
+                    failure.detail.as_deref(),
+                )
+                .await;
+                Err(Some(Failure {
+                    code,
+                    detail: failure.detail,
+                    help,
+                }))
             };
             inner.media_finished(profile, &id, outcome);
             if !cancelled {
@@ -624,7 +690,7 @@ pub(crate) async fn run(
     };
     let choices = service.choices(&info, Container::Mp4);
     let Some(choice) = pick_choice(&choices, start.preset).cloned() else {
-        inner.media_finished(profile, &id, Err(Some((PrismErrorCode::Unsupported, None))));
+        inner.media_finished(profile, &id, Err(Some(PrismErrorCode::Unsupported.into())));
         return;
     };
     let title: String = info.title.chars().take(300).collect();
@@ -655,10 +721,9 @@ pub(crate) async fn run(
     let outcome = match result {
         Ok(path) => Ok(path),
         Err(_) if token.is_cancelled() => Err(None),
-        Err(error) => Err(Some((
-            PrismErrorCode::from_video(&error),
-            PrismErrorCode::detail_of_video(&error),
-        ))),
+        Err(error) => Err(Some(
+            failure_of(&inner, profile, &error, start.sign_in).await,
+        )),
     };
     if outcome.is_err() {
         let failed = matches!(outcome, Err(Some(_)));
@@ -824,11 +889,7 @@ pub(crate) async fn run_audio(
 ) {
     let service = inner.video_for(profile);
     if service.needs_probe_tools().await {
-        inner.media_finished(
-            profile,
-            &id,
-            Err(Some((PrismErrorCode::ToolsMissing, None))),
-        );
+        inner.media_finished(profile, &id, Err(Some(PrismErrorCode::ToolsMissing.into())));
         return;
     }
     let started = SystemTime::now();
@@ -849,14 +910,12 @@ pub(crate) async fn run_audio(
         Ok(path) => Ok(path),
         Err(_) if token.is_cancelled() => Err(None),
         // yt-dlp ends well but names nothing when the search is empty.
-        Err(prism_video::VideoError::Other(_)) => Err(Some((
-            PrismErrorCode::ToolFailed,
-            Some(NO_MATCH_DETAIL.to_string()),
-        ))),
-        Err(error) => Err(Some((
-            PrismErrorCode::from_video(&error),
-            PrismErrorCode::detail_of_video(&error),
-        ))),
+        Err(prism_video::VideoError::Other(_)) => Err(Some(Failure {
+            detail: Some(NO_MATCH_DETAIL.to_string()),
+            ..PrismErrorCode::ToolFailed.into()
+        })),
+        // A song never goes with a sign-in, so none is spoken of.
+        Err(error) => Err(Some(failure_of(&inner, profile, &error, None).await)),
     };
     if matches!(outcome, Err(Some(_))) {
         let (dir, name) = (start.dir.clone(), start.file_name.clone());
@@ -998,6 +1057,7 @@ impl PrismManager {
         if tiktok_photo_post(&url) {
             return Err(ProbeFailure {
                 reason: MediaRefusal::Unsupported,
+                code: None,
                 detail: Some(TIKTOK_PHOTO_DETAIL.to_string()),
             });
         }
@@ -1022,6 +1082,23 @@ impl PrismManager {
         }
     }
 
+    /// What to look at when a probe was turned away.
+    pub async fn help_with_probe(
+        &self,
+        profile: ProfileId,
+        failure: &ProbeFailure,
+        sign_in: Option<SignInUse>,
+    ) -> Option<DownloadErrorHelp> {
+        help_with(
+            &self.inner,
+            profile,
+            failure.code?,
+            sign_in,
+            failure.detail.as_deref(),
+        )
+        .await
+    }
+
     /// Probes a media page for the Quality Picker.
     pub async fn probe_media(
         &self,
@@ -1034,6 +1111,7 @@ impl PrismManager {
         if tiktok_photo_post(&url) {
             return Err(ProbeFailure {
                 reason: MediaRefusal::Unsupported,
+                code: None,
                 detail: Some(TIKTOK_PHOTO_DETAIL.to_string()),
             });
         }
@@ -1266,6 +1344,8 @@ mod tests {
             page_title: None,
             thumbnail_url: None,
             cookies: None,
+            sign_in: None,
+            sign_in_asked: false,
             user_agent: None,
             subtitles: false,
             from_page,
@@ -1342,6 +1422,8 @@ mod tests {
                 page_title: None,
                 thumbnail_url: None,
                 cookies: None,
+                sign_in: None,
+                sign_in_asked: false,
                 user_agent: None,
                 subtitles: false,
                 from_page: false,
@@ -1449,6 +1531,8 @@ mod tests {
             page_title: Some("--exec=calc".into()),
             thumbnail_url: None,
             cookies: None,
+            sign_in: None,
+            sign_in_asked: false,
             user_agent: None,
             subtitles: false,
             from_page: true,
@@ -1543,6 +1627,8 @@ mod tests {
             page_title: None,
             thumbnail_url: None,
             cookies: None,
+            sign_in: None,
+            sign_in_asked: false,
             user_agent: None,
             subtitles: false,
             from_page: false,

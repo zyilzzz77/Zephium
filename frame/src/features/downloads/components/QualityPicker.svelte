@@ -1,8 +1,10 @@
 <script lang="ts">
   import { Cancel01Icon, MusicNote01Icon, Video01Icon } from "@hugeicons/core-free-icons";
   import type {
+    DownloadErrorHelp,
     MediaProbeView,
     MediaRefusal,
+    PrismErrorCode,
     PrismFallbackRefusal,
     VideoPreset,
   } from "$shared/ipc/bindings";
@@ -24,6 +26,8 @@
     presetLabel,
     shortFolder,
   } from "../lib/prism-format";
+  import { errorText } from "../lib/prism-errors";
+  import DownloadTrouble from "./DownloadTrouble.svelte";
   import Thumbnail from "./Thumbnail.svelte";
   import ToolsBanner from "./ToolsBanner.svelte";
   import TrackChecklist from "./TrackChecklist.svelte";
@@ -58,7 +62,10 @@
 
   let probe = $state<MediaProbeView | null>(null);
   let refusal = $state<MediaRefusal | null>(null);
+  let { onsettings }: { onsettings?: () => void } = $props();
   let detail = $state<string | null>(null);
+  let error = $state<PrismErrorCode | null>(null);
+  let help = $state.raw<DownloadErrorHelp | null>(null);
   let fallbackAvailable = $state(false);
   let fallbackBusy = $state(false);
   let fallbackRefusal = $state<PrismFallbackRefusal | null>(null);
@@ -81,6 +88,8 @@
       probe = null;
       refusal = null;
       detail = null;
+      error = null;
+      help = null;
       fallbackAvailable = false;
       fallbackRefusal = null;
       timedOut = false;
@@ -117,6 +126,8 @@
     probing = true;
     refusal = null;
     detail = null;
+    error = null;
+    help = null;
     fallbackAvailable = false;
     fallbackRefusal = null;
     timedOut = false;
@@ -134,6 +145,8 @@
       else {
         refusal = result.reason;
         detail = result.detail;
+        error = result.error;
+        help = result.help;
         fallbackAvailable = result.fallbackAvailable;
       }
     } catch {
@@ -241,7 +254,12 @@
   let title = $derived(probe?.title ?? target?.media.title ?? target?.media.url ?? "");
   let thumbnail = $derived(probe?.thumbnail_url ?? target?.media.thumbnail_url ?? null);
   let failure = $derived(
-    refusal === null ? null : timedOut ? m.prism_probe_timeout() : refusals[refusal](),
+    refusal === null
+      ? null
+      : timedOut
+        ? m.prism_probe_timeout()
+        : // A reason the tool gave says more than that it stopped.
+          ((error !== "tool_failed" ? errorText(error) : null) ?? refusals[refusal]()),
   );
   let duration = $derived(formatDuration(probe?.duration_secs));
   let site = $derived(siteName(probe?.site ?? target?.media.site));
@@ -331,7 +349,17 @@
       {#if failure}
         <div class="failure" role="alert">
           <p class="status refused">{failure}</p>
-          {#if detail}<p class="detail" title={detail}>{detail}</p>{/if}
+          <DownloadTrouble
+            {error}
+            {detail}
+            {help}
+            site={target.media.site}
+            onsettings={onsettings &&
+              (() => {
+                prism.closePicker();
+                onsettings();
+              })}
+          />
           <div class="failure-actions">
             {#if refusal === "failed"}<Button size="compact" onclick={retry}
                 >{m.prism_probe_retry()}</Button
@@ -563,21 +591,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-  }
-
-  /* What the video tool said, verbatim but cleaned natively. */
-  .detail {
-    display: -webkit-box;
-    margin: 0;
-    overflow: hidden;
-    color: var(--color-muted);
-    font-family: var(--font-mono);
-    font-size: var(--text-caption);
-    line-height: 1.35;
-    overflow-wrap: anywhere;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
   }
 
   .options {

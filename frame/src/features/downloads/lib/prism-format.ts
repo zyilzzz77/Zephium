@@ -1,11 +1,11 @@
 import type {
-  PrismErrorCode,
   PrismJobView,
   PrismSegmentView,
   PrismStatus,
   VideoPreset,
 } from "$shared/ipc/bindings";
 import * as m from "$shared/i18n/messages";
+import { errorLabel } from "./prism-errors";
 import { formatDownloadBytes } from "$domain/downloads";
 import { formatTimeLeft } from "./transfer";
 
@@ -135,23 +135,6 @@ const STATUS: Record<PrismStatus, () => string> = {
   cancelled: m.prism_status_cancelled,
 };
 
-const ERRORS: Record<PrismErrorCode, () => string> = {
-  network: m.prism_error_network,
-  server: m.prism_error_server,
-  forbidden: m.prism_error_forbidden,
-  authentication: m.prism_error_authentication,
-  link_expired: m.prism_error_link_expired,
-  not_a_file: m.prism_error_not_a_file,
-  integrity: m.prism_error_integrity,
-  disk_full: m.prism_error_disk_full,
-  storage: m.prism_error_storage,
-  tools_missing: m.prism_error_tools_missing,
-  tool_failed: m.prism_error_tool_failed,
-  unsupported: m.prism_error_unsupported,
-  drm: m.prism_error_drm,
-  internal: m.prism_error_internal,
-};
-
 const PRESETS: Record<VideoPreset, () => string> = {
   best_mp4_2160p: m.prism_preset_best_mp4_2160p,
   best_mp4_1080p: m.prism_preset_best_mp4_1080p,
@@ -163,7 +146,6 @@ const PRESETS: Record<VideoPreset, () => string> = {
 };
 
 const statusLabel = (status: PrismStatus) => STATUS[status]();
-const errorLabel = (code: PrismErrorCode) => ERRORS[code]();
 export const presetLabel = (preset: VideoPreset) => PRESETS[preset]();
 export const isAudioPreset = (preset: VideoPreset) => AUDIO_PRESETS.includes(preset);
 

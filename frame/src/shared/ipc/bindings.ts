@@ -1931,6 +1931,18 @@ export type DownloadCleanup = {
 
 export type DownloadError = "invalid" | "unavailable" | "unsupported" | "capacity" | "storage" | "destination" | "permission" | "network" | "connection_lost" | "timeout" | "authentication" | "certificate" | "server" | "source" | "file_busy" | "file_too_large" | "integrity" | "runtime" | "disk_full" | "protection" | "missing_file" | "changed_file" | "cancelled";
 
+/**
+ *  What may stand between a download and a site that turned it away. Looked
+ *  up once, on this machine, when that happens.
+ */
+export type DownloadErrorHelp = {
+	/**  The VPN or tunnel that is up, by its name. */
+	vpn: string | null,
+	/**  The Space's or the system's proxy is on. */
+	proxy: boolean,
+	sign_in: SignInUse | null,
+};
+
 export type DownloadIndicatorEntry = {
 	id: string,
 	source: IndicatorSource,
@@ -1953,6 +1965,13 @@ export type DownloadIndicatorEntry = {
 	can_reveal: boolean,
 	/**  The file is whole and in place: it may be dragged out or copied. */
 	can_hand_over: boolean,
+	/**  The download manager may start a failed one again. */
+	can_retry: boolean,
+	/**  Why the download manager's failed, by its error's name. */
+	error: string | null,
+	/**  What the video tool said, made safe to show. */
+	error_detail: string | null,
+	error_help: DownloadErrorHelp | null,
 	/**  How long ago it settled; none while it runs. */
 	settled_ago_ms: number | null,
 };
@@ -3506,7 +3525,14 @@ export type PrismBulkAction = "pause_all" | "resume_all" | "clear_finished";
 /**  Why a job failed, as a fixed, non-identifying code. */
 export type PrismErrorCode = "network" | "server" |
 /**  The server refused to hand the file over (403). */
-"forbidden" | "authentication" | "link_expired" | "not_a_file" | "integrity" | "disk_full" | "storage" | "tools_missing" | "tool_failed" | "unsupported" | "drm" | "internal";
+"forbidden" | "authentication" |
+/**
+ *  The site wants proof that a person is asking: on YouTube mostly the
+ *  mark of an address many share.
+ */
+"sign_in_check" |
+/**  Too many requests came from this address (429). */
+"rate_limited" | "link_expired" | "not_a_file" | "integrity" | "disk_full" | "storage" | "tools_missing" | "tool_failed" | "unsupported" | "drm" | "internal";
 
 export type PrismFallbackInput = {
 	space_id: string | null,
@@ -3564,6 +3590,16 @@ export type PrismJobView = {
 	 *  the session only, never stored.
 	 */
 	error_detail?: string | null,
+	/**
+	 *  What to look at when the site turned the download away; kept for the
+	 *  session only.
+	 */
+	error_help?: DownloadErrorHelp | null,
+	/**
+	 *  Whether the Space's YouTube sign-in goes with the job; none on other
+	 *  sites and for songs.
+	 */
+	sign_in?: SignInUse | null,
 	/**  Saved from an address the fallback REST API gave, not by yt-dlp. */
 	via_fallback?: boolean,
 	created_at: number | null,
@@ -3596,7 +3632,9 @@ export type PrismNotice = {
 
 export type PrismNoticeKind = "media_started" |
 /**  Sound alone: songs looked up by name, or a video's audio. */
-"audio_started" | "file_taken_over" | "needs_tools" | "refused" |
+"audio_started" |
+/**  Started without the YouTube sign-in the Space lends: none was read. */
+"sign_in_unread" | "file_taken_over" | "needs_tools" | "refused" |
 /**  The fallback API took over a post yt-dlp could not read. */
 "fallback_started" |
 /**  yt-dlp and the fallback API both failed for the post. */
@@ -3639,6 +3677,8 @@ export type PrismProbeResult = { kind: "found"; probe: MediaProbeView } | { kind
  *  tokens or local paths).
  */
 detail: string | null;
+/**  What it comes down to, and what to look at. */
+error: PrismErrorCode | null; help: DownloadErrorHelp | null;
 /**  The Space's fallback API may try this TikTok or Instagram post. */
 fallback_available: boolean };
 
@@ -4296,6 +4336,18 @@ export type SignInCredentials = {
 	username: string,
 	password: string,
 };
+
+/**  What became of the Space's sign-in for a download that may use it. */
+export type SignInUse =
+/**  The Space does not lend it. */
+"off" |
+/**
+ *  Lent, but there was none to read: signed out, or no page of the
+ *  Space is open to read it through.
+ */
+"unread" | "sent" |
+/**  Sent, and the site would not have it. */
+"rejected";
 
 /**  A site the profile holds data for. */
 export type SiteDataView = {

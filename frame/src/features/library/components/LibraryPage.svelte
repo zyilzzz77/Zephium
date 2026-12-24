@@ -39,6 +39,7 @@
           >{#snippet children(PrismDownloads)}<PrismDownloads
               profile={tabs.profile()!.id}
               openLimit={() => openSettings("settings.section.downloads.speed")}
+              openSettings={() => openSettings("settings.section.downloads")}
             />{/snippet}</LazyView
         ><LazyView
           loader={loadDownloadsList}

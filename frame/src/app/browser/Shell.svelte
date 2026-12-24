@@ -142,6 +142,10 @@
     handleNativeSection("settings.section.account");
     void browserPage.open("settings");
   }
+  function openDownloadSettings() {
+    handleNativeSection("settings.section.downloads");
+    void browserPage.open("settings");
+  }
   function openSearchSettings() {
     handleNativeSection("settings.section.search");
     void browserPage.open("settings");
@@ -1129,6 +1133,7 @@
 <AutofillSuggestionDropdown />
 {#await loadPrismChrome() then { default: PrismChrome }}<PrismChrome
     onopen={openDownloads}
+    onsettings={openDownloadSettings}
   />{/await}
 {#if IS_WINDOWS}{#await loadClipboardPanel() then { default: ClipboardPanel }}<ClipboardPanel
     />{/await}{#await loadLinkPeek() then { default: LinkPeek }}<LinkPeek
@@ -1137,7 +1142,11 @@
     />{/await}{/if}
 {#if tabs.profile()?.id}
   {#await loadDownloadIndicator() then { default: DownloadIndicator }}
-    <DownloadIndicator profile={tabs.profile()!.id} onviewall={openDownloads}>
+    <DownloadIndicator
+      profile={tabs.profile()!.id}
+      onviewall={openDownloads}
+      onsettings={openDownloadSettings}
+    >
       {#snippet prompt()}
         {#if tabs.activeTab()?.page_request?.kind === "download"}
           {#await loadDownloadRequestOverlay() then { default: DownloadRequestOverlay }}

@@ -10,7 +10,7 @@
   /** Window-level Prism surfaces: the Quality Picker and the start notice.
    *  Both float above page views through their own airspace cuts and never
    *  block the page. */
-  let { onopen }: { onopen: () => void } = $props();
+  let { onopen, onsettings }: { onopen: () => void; onsettings?: () => void } = $props();
 
   const NOTICE_MS = 4500;
 
@@ -38,7 +38,7 @@
   }
 </script>
 
-<QualityPicker />
+<QualityPicker {onsettings} />
 
 {#if notice}{#key notice}
     <div

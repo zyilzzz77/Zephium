@@ -101,6 +101,10 @@ fn entry(job: &PrismJobView, settled_ago_ms: Option<u64>) -> DownloadIndicatorEn
         can_open: done,
         can_reveal: done,
         can_hand_over: done,
+        can_retry: state == IndicatorEntryState::Failed,
+        error: job.error.map(|error| error.as_str().to_owned()),
+        error_detail: job.error_detail.clone(),
+        error_help: job.error_help.clone(),
         settled_ago_ms,
     }
 }
@@ -157,6 +161,8 @@ mod tests {
             format_preset: None,
             error: None,
             error_detail: None,
+            error_help: None,
+            sign_in: None,
             via_fallback: false,
             created_at: 0.0,
         }

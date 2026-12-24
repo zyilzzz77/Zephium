@@ -25,7 +25,9 @@ pub use fallback::{
 pub use lookup::{
     lookup_tracks, AudioBatch, AudioCollection, AudioTrack, CollectionType, MAX_LOOKUP_TRACKS,
 };
-pub use manager::{FileStart, PrismManager, PrismRefusal, ProgressSink};
+pub use manager::{
+    FileStart, FreshSignIn, NetworkSeen, NetworkWatch, PrismManager, PrismRefusal, ProgressSink,
+};
 pub use media::{
     clean_user_agent, slide_file_name, MediaChoiceView, MediaProbeView, MediaRefusal, MediaStart,
     PostMedia, PostSlide, ProbeFailure, ToolInstallPhase, ToolInstallProgress, ToolView, ToolsView,
@@ -45,5 +47,6 @@ pub use store::{MemoryStore, PrismStorePort};
 pub use updates::{ToolChoice, UpstreamStatus, PINNED_PRISM_COMMIT, PINNED_PRISM_VERSION};
 pub use url::Url;
 pub use view::{
-    PrismErrorCode, PrismJobKind, PrismJobView, PrismSegmentStatus, PrismSegmentView, PrismStatus,
+    DownloadErrorHelp, PrismErrorCode, PrismJobKind, PrismJobView, PrismSegmentStatus,
+    PrismSegmentView, PrismStatus, SignInUse,
 };
