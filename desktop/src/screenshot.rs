@@ -61,6 +61,11 @@ struct Shots {
     finished: VecDeque<Finished>,
     /// The page beneath an open link preview, to be shown dimmed.
     backdrop: Option<(String, Arc<Vec<u8>>)>,
+    /// What Windows' own screenshots saved in this run were pictures of, the
+    /// newest first: its tool puts one on the clipboard more than once.
+    seen: VecDeque<[u8; 32]>,
+    /// One saved while another program was in front, told once this one is.
+    untold: Option<(ScreenshotView, std::time::Instant)>,
 }
 
 fn shots() -> MutexGuard<'static, Shots> {
@@ -68,6 +73,8 @@ fn shots() -> MutexGuard<'static, Shots> {
         waiting: None,
         finished: VecDeque::new(),
         backdrop: None,
+        seen: VecDeque::new(),
+        untold: None,
     });
     SHOTS.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -305,6 +312,17 @@ fn save_in(folder: &Path, stem: &str, png: &[u8]) -> std::io::Result<PathBuf> {
     written
 }
 
+/// The same in a folder made when it is missing. Why it failed is noted,
+/// never where.
+fn save_quietly(folder: &Path, stem: &str, png: &[u8]) -> Option<PathBuf> {
+    std::fs::create_dir_all(folder)
+        .and_then(|()| save_in(folder, stem, png))
+        .map_err(|error| {
+            crate::write_diagnostic(format_args!("screenshot: not saved: {}", error.kind()));
+        })
+        .ok()
+}
+
 /// The folder the person chose, or `Screenshots` among the Space's downloads.
 fn folder(profile: Option<ProfileId>) -> Option<PathBuf> {
     let chosen = APP_STORE
@@ -412,47 +430,50 @@ fn finish(
     let path = save
         .then(|| folder(page.regular.as_ref().map(|(profile, _)| *profile)))
         .flatten()
-        .and_then(|folder| {
-            std::fs::create_dir_all(&folder)
-                .and_then(|()| save_in(&folder, &stem(page, &stamp()), &png))
-                .map_err(|error| {
-                    crate::write_diagnostic(format_args!(
-                        "screenshot: not saved: {}",
-                        error.kind()
-                    ));
-                })
-                .ok()
-        });
+        .and_then(|folder| save_quietly(&folder, &stem(page, &stamp()), &png));
     let copied = copy && put_on_clipboard(&png, page);
 
-    let token = ItemId::generate().to_string();
+    let save_failed = save && path.is_none();
+    let mut view = remember(
+        Finished {
+            token: ItemId::generate().to_string(),
+            path,
+            png: Some(png),
+            thumbnail,
+            private: page.private,
+        },
+        (cut.width, cut.height),
+        copied,
+        below,
+    );
+    view.save_failed = save_failed;
+    Some(view)
+}
+
+/// Holds a finished screenshot for its notice, which the result describes.
+fn remember(shot: Finished, size: (u32, u32), copied: bool, clamped: bool) -> ScreenshotView {
     let view = ScreenshotView {
-        thumbnail: address(&format!("{token}/small")),
-        width: cut.width,
-        height: cut.height,
-        file_name: path
+        thumbnail: address(&format!("{}/small", shot.token)),
+        width: size.0,
+        height: size.1,
+        file_name: shot
+            .path
             .as_deref()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned()),
         copied,
-        save_failed: save && path.is_none(),
-        clamped: below,
-        token: token.clone(),
+        save_failed: false,
+        clamped,
+        token: shot.token.clone(),
     };
     let mut shots = shots();
     // Only the newest is held whole; an older saved one is read again.
     for older in &mut shots.finished {
         older.png = None;
     }
-    shots.finished.push_front(Finished {
-        token,
-        path,
-        png: Some(png),
-        thumbnail,
-        private: page.private,
-    });
+    shots.finished.push_front(shot);
     shots.finished.truncate(KEPT);
-    Some(view)
+    view
 }
 
 fn put_on_clipboard(png: &[u8], page: &Page) -> bool {
@@ -472,6 +493,96 @@ fn put_on_clipboard(png: &[u8], page: &Page) -> bool {
         let _ = (png, page);
         false
     }
+}
+
+// ── Windows' own screenshots ────────────────────────────────────────────
+
+/// Pictures remembered so that none is saved twice.
+const SEEN: usize = 64;
+/// How long a saved screenshot is still news to someone coming back.
+const NEWS: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn first_time(seen: &mut VecDeque<[u8; 32]>, digest: [u8; 32]) -> bool {
+    if seen.contains(&digest) {
+        return false;
+    }
+    seen.push_front(digest);
+    seen.truncate(SEEN);
+    true
+}
+
+/// Saves a picture Windows' screenshot tool put on the clipboard beside the
+/// browser's own, and shows its notice. The caller answers for it not being
+/// one of a private window; the clipboard is left as it is.
+#[cfg(target_os = "windows")]
+pub(crate) fn keep_windows(png: &[u8], digest: [u8; 32]) {
+    if !first_time(&mut shots().seen, digest) {
+        return;
+    }
+    let Some(app) = APP.get() else {
+        return;
+    };
+    let profile = app
+        .try_state::<Handle>()
+        .and_then(|shell| {
+            shell
+                .resolve_space_storage(None)
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .ok()
+                .flatten()
+        })
+        .filter(|info| !info.is_private)
+        .map(|info| info.storage_profile);
+    let name = format!("windows-screenshot-{}", stamp());
+    let path = folder(profile).and_then(|folder| save_quietly(&folder, &name, png));
+    let Some((path, size, picture)) =
+        path.and_then(|path| Some((path, size_of(png)?, decoded(png)?)))
+    else {
+        return;
+    };
+    let Some(thumbnail) = encoded(&picture.thumbnail(THUMBNAIL_SIDE, THUMBNAIL_SIDE)) else {
+        return;
+    };
+    let view = remember(
+        Finished {
+            token: ItemId::generate().to_string(),
+            path: Some(path),
+            png: None,
+            thumbnail,
+            private: false,
+        },
+        size,
+        true,
+        false,
+    );
+    tell(app, view);
+}
+
+/// Shows the notice where the person is: now, or when they come back soon.
+fn tell(app: &tauri::AppHandle, view: ScreenshotView) {
+    let front = app
+        .get_webview_window(crate::MAIN_LABEL)
+        .is_some_and(|window| window.is_focused().unwrap_or(false));
+    if front {
+        crate::emit_to_privileged(app, crate::MAIN_LABEL, EVENT_TAKEN, &view);
+    } else {
+        shots().untold = Some((view, std::time::Instant::now()));
+    }
+}
+
+/// The main window came to the front.
+pub(crate) fn window_focused(app: &tauri::AppHandle) {
+    let untold = shots().untold.take();
+    if let Some((view, _)) = untold.filter(|(_, at)| at.elapsed() < NEWS) {
+        crate::emit_to_privileged(app, crate::MAIN_LABEL, EVENT_TAKEN, &view);
+    }
+}
+
+pub(crate) const EVENT_TAKEN: &str = "zephium:screenshot-taken";
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+pub(crate) fn init(app: tauri::AppHandle) {
+    let _ = APP.set(app);
 }
 
 // ── Commands ────────────────────────────────────────────────────────────
@@ -893,6 +1004,18 @@ mod tests {
         assert_eq!(destinations(Settings, false, false), (false, true));
         assert_eq!(destinations(Copy, true, true), (false, true));
         assert_eq!(destinations(Save, false, true), (true, false));
+    }
+
+    #[test]
+    fn a_picture_windows_offers_twice_is_saved_once() {
+        let mut seen = VecDeque::new();
+        assert!(first_time(&mut seen, [1; 32]));
+        assert!(!first_time(&mut seen, [1; 32]));
+        for n in 2..=u8::try_from(SEEN).unwrap() + 1 {
+            assert!(first_time(&mut seen, [n; 32]));
+        }
+        assert_eq!(seen.len(), SEEN);
+        assert!(first_time(&mut seen, [1; 32]), "long forgotten");
     }
 
     #[test]

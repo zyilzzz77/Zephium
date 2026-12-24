@@ -85,7 +85,13 @@ impl Tally {
 /// Judges a copy, and only then reads it.
 fn take(service: &Service, sequence: u32, send: &SyncSender<Copied>) -> Result<(), Skip> {
     let (origin, program, front) = judge(service)?;
-    let payload = windows::read(sequence)?;
+    // Without the history only a screenshot is looked at, nothing else read.
+    let enabled = service.settings().enabled;
+    if !enabled && !screenshot(&program) {
+        return Ok(());
+    }
+    // The tool can copy the text in a picture too, which is not one.
+    let payload = windows::read(sequence, !enabled)?;
     send.try_send(Copied {
         payload,
         origin,
@@ -96,6 +102,14 @@ fn take(service: &Service, sequence: u32, send: &SyncSender<Copied>) -> Result<(
     .map_err(|error| match error {
         TrySendError::Full(_) | TrySendError::Disconnected(_) => Skip::Backlog,
     })
+}
+
+/// Whether Windows' own screenshot tool made the copy.
+fn screenshot(program: &Option<Program>) -> bool {
+    program
+        .as_ref()
+        .and_then(Program::exe)
+        .is_some_and(|exe| source::takes_screenshots(&exe))
 }
 
 fn judge(service: &Service) -> Result<(Origin, Option<Program>, Front), Skip> {
@@ -216,8 +230,9 @@ fn source_of(copied: &Copied) -> ClipboardSource {
 /// Turns a copy into an entry. Runs on the worker thread.
 fn keep(service: &Service, copied: Copied) -> Result<(), Skip> {
     let settings = service.settings();
+    let shot = settings.windows_screenshots && screenshot(&copied.program);
     // Switched off while it waited.
-    if !settings.enabled {
+    if !settings.enabled && !shot {
         return Ok(());
     }
     let source = if settings.record_source {
@@ -226,6 +241,8 @@ fn keep(service: &Service, copied: Copied) -> Result<(), Skip> {
         ClipboardSource::default()
     };
     let decoded = match copied.payload {
+        // Switched off since it was read.
+        Payload::Text(_) if !settings.enabled => return Ok(()),
         Payload::Text(text) => return service.history.keep_text(&text, source, copied.at),
         Payload::Png(bytes) => picture::decode_file(&bytes)?,
         Payload::Dib(bytes) => picture::decode_dib(&bytes)?,
@@ -242,6 +259,12 @@ fn keep(service: &Service, copied: Copied) -> Result<(), Skip> {
         }
     };
     let picture = picture::prepare(decoded)?;
+    if shot {
+        crate::screenshot::keep_windows(&picture.png, picture.digest);
+    }
+    if !settings.enabled {
+        return Ok(());
+    }
     service.history.keep_picture(&picture, source, copied.at)
 }
 

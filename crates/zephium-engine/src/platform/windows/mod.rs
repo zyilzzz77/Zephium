@@ -42,6 +42,7 @@ pub(crate) use http_auth::BasicAuthResponder;
 mod audio;
 pub use audio::{install_audio_observer, AudioObserver};
 mod automatic_pip;
+pub(crate) mod link_presses;
 mod page_script;
 pub(crate) mod page_shot;
 pub(crate) use page_script::{

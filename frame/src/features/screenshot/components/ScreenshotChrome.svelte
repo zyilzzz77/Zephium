@@ -1,7 +1,14 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { events } from "$shared/ipc/native-events";
   import * as screenshot from "../lib/screenshot.svelte";
   import ScreenshotOverlay from "./ScreenshotOverlay.svelte";
   import ScreenshotToast from "./ScreenshotToast.svelte";
+
+  onMount(() => {
+    const listening = events.screenshotTaken.listen(({ payload }) => screenshot.announce(payload));
+    return () => void listening.then((stop) => stop());
+  });
 
   let ready = $derived(screenshot.choosing());
   let taken = $derived(screenshot.lastTaken());

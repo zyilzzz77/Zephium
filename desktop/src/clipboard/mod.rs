@@ -34,6 +34,7 @@ const EVENT_CHANGED: &str = "zephium:clipboard-changed";
 const ENABLED: &str = "clipboard.enabled";
 const RECORD_SOURCE: &str = "clipboard.record-source";
 const EXPIRE: &str = "clipboard.expire";
+const WINDOWS_SCREENSHOTS: &str = "screenshot.windows";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_ID_BYTES: usize = 64;
 
@@ -45,16 +46,25 @@ struct Settings {
     record_source: bool,
     /// Days an entry without a pin is kept after its last use.
     expire_days: Option<u16>,
+    /// Screenshots Windows takes are saved with the browser's own.
+    windows_screenshots: bool,
 }
 
 impl Settings {
+    /// Whether anything copied is of interest.
+    #[cfg(any(target_os = "windows", test))]
+    fn listens(self) -> bool {
+        self.enabled || self.windows_screenshots
+    }
+
     fn read(read: impl Fn(&str) -> Option<String>) -> Self {
         let mut settings = Self {
             enabled: false,
             record_source: true,
             expire_days: None,
+            windows_screenshots: true,
         };
-        for key in [ENABLED, RECORD_SOURCE, EXPIRE] {
+        for key in [ENABLED, RECORD_SOURCE, EXPIRE, WINDOWS_SCREENSHOTS] {
             if let Some(value) = read(key) {
                 settings.apply(key, &value);
             }
@@ -66,6 +76,7 @@ impl Settings {
     fn apply(&mut self, key: &str, value: &str) -> bool {
         match key {
             ENABLED => self.enabled = value == "true",
+            WINDOWS_SCREENSHOTS => self.windows_screenshots = value != "false",
             RECORD_SOURCE => self.record_source = value != "false",
             EXPIRE => self.expire_days = value.parse().ok().filter(|days| *days > 0),
             _ => return false,
@@ -111,7 +122,7 @@ impl Service {
     #[cfg(target_os = "windows")]
     fn follow_switch(&'static self) {
         let mut running = self.running.lock().unwrap_or_else(|p| p.into_inner());
-        if !self.settings().enabled || shutdown_started(&self.app) {
+        if !self.settings().listens() || shutdown_started(&self.app) {
             if let Some(running) = running.take() {
                 running.stop();
             }
@@ -477,7 +488,8 @@ mod tests {
             Settings {
                 enabled: false,
                 record_source: true,
-                expire_days: None
+                expire_days: None,
+                windows_screenshots: true,
             }
         );
         let stored = Settings::read(|key| {
@@ -495,13 +507,24 @@ mod tests {
             Settings {
                 enabled: true,
                 record_source: false,
-                expire_days: Some(30)
+                expire_days: Some(30),
+                windows_screenshots: true,
             }
         );
         let mut changed = stored;
         assert!(changed.apply(EXPIRE, "never"));
         assert_eq!(changed.expire_days, None);
         assert!(!changed.apply("ui.material", "none"));
+    }
+
+    #[test]
+    fn screenshots_alone_are_reason_to_listen() {
+        let mut settings = Settings::read(|_| None);
+        assert!(!settings.enabled && settings.listens());
+        assert!(settings.apply(WINDOWS_SCREENSHOTS, "false"));
+        assert!(!settings.listens());
+        assert!(settings.apply(ENABLED, "true"));
+        assert!(settings.listens());
     }
 
     #[test]

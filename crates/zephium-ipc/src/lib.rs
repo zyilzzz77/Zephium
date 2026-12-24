@@ -1398,6 +1398,8 @@ pub struct PeekLayoutView {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PeekView {
     pub mini: MiniView,
+    /// It fills the pages' area; otherwise it floats over them.
+    pub expanded: bool,
     /// None while something of the browser's own covers the pages.
     pub layout: Option<PeekLayoutView>,
 }

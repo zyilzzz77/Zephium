@@ -56,67 +56,107 @@ fn ask(view: &WebView, script: &str) -> String {
     answer.flatten().unwrap_or_default()
 }
 
+/// A page whose links lead off its site, to a new tab and through a script.
+const LINKS: &str = r#"<!doctype html><body style="margin:0">
+<style>a,button{display:block;width:300px;height:50px;padding:0;border:0}</style>
+<a id=here href="https://other.invalid/here">here</a>
+<a id=tab href="https://other.invalid/tab" target=_blank>tab</a>
+<a id=swap href="https://other.invalid/before" target=_blank>swap</a>
+<button id=script>script</button>
+<script>
+swap.addEventListener("mousedown",()=>{swap.href="https://other.invalid/after"});
+script.addEventListener("click",()=>{window.open("https://other.invalid/script")});
+window.seen=typeof zephiumLinkPressed+typeof globalThis.listening;
+window.ready=1;
+</script>"#;
+
+/// What a click leads to arrives after the press that says which link it was,
+/// and a script's own window has no press to its name.
 #[test]
 #[ignore = "requires an interactive Windows desktop and installed WebView2"]
 fn native_windows_peek_click_probe() {
+    use crate::platform::imp::link_presses::{listen, LinkPresses};
+    use zephium_core::link_peek::PressedLink;
     let (root, window) = start("peek-click-probe");
     let mut context = wry::WebContext::new(Some(root.clone()));
-    let opened = Rc::new(RefCell::new(Vec::new()));
-    let saved = Rc::new(RefCell::new(Vec::new()));
-    let (windows, downloads) = (opened.clone(), saved.clone());
+    let presses = LinkPresses::default();
+    let led = Rc::new(RefCell::new(
+        Vec::<(&str, String, Option<PressedLink>)>::new(),
+    ));
+    let (opened, went) = (led.clone(), led.clone());
+    let (popup_presses, page_presses) = (presses.clone(), presses.clone());
     let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_new_window_req_handler(move |url, features| {
-            windows
-                .borrow_mut()
-                .push((url, features.user_initiated, features.size.is_some()));
+            assert!(features.user_initiated && features.size.is_none());
+            let press = popup_presses.take(&url);
+            opened.borrow_mut().push(("window", url, press));
             wry::NewWindowResponse::Deny
         })
-        .with_download_policy(wry::DownloadPolicy::UseHandlers)
-        .with_native_download_handler(move |_, event| {
-            let link = unsafe {
-                let mut link = windows::core::PWSTR::null();
-                event.DownloadOperation().unwrap().Uri(&mut link).unwrap();
-                event.SetCancel(true).unwrap();
-                event.SetHandled(true).unwrap();
-                webview2_com::take_pwstr(link)
-            };
-            downloads.borrow_mut().push(link);
+        .with_navigation_handler(move |url| {
+            if !url.starts_with("https://other.invalid/") {
+                return true;
+            }
+            let press = page_presses.take(&url);
+            went.borrow_mut().push(("here", url, press));
+            false
         })
-        .with_html(
-            "<!doctype html><body style='margin:0'><a id=a href='data:text/plain,x' \
-             style='display:block;width:300px;height:100px'>link</a><script>window.ready=1</script>",
-        )
+        .with_html(LINKS)
         .with_visible(true)
         .with_additional_browser_args(crate::network::browser_arguments())
         .build(&window)
         .unwrap();
     until(|| ask(&view, "window.ready===1") == "true", 10);
-    let click = |modifiers: u8| {
+    let hearing = presses.hear(&view.webview()).expect("presses are heard");
+    listen(&view.webview(), Rc::new(|| true));
+    let settled = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    until(|| std::time::Instant::now() > settled, 5);
+    let click = |row: u8, modifiers: u8| {
+        let before = led.borrow().len();
         for kind in ["mousePressed", "mouseReleased"] {
             call(
                 &view,
                 "Input.dispatchMouseEvent",
-                json!({"type": kind, "x": 50.0, "y": 50.0, "clickCount": 1,
-                    "button": "left", "modifiers": modifiers}),
+                json!({"type": kind, "x": 50.0, "y": f64::from(row) * 50.0 + 25.0,
+                    "clickCount": 1, "button": "left", "modifiers": modifiers}),
             );
         }
+        until(|| led.borrow().len() > before, 10);
+        led.borrow().last().cloned().unwrap()
     };
-    // Shift asks for a window of its own, clicked and without a size.
-    ask(&view, "a.href='https://peek.invalid/shift'");
-    click(8);
-    until(|| !opened.borrow().is_empty(), 10);
+    for _ in 0..5 {
+        for (row, how, path) in [
+            (0, "here", "here"),
+            (1, "window", "tab"),
+            (2, "window", "after"),
+        ] {
+            let (led, url, press) = click(row, 0);
+            assert_eq!(
+                (led, url.as_str()),
+                (how, format!("https://other.invalid/{path}").as_str())
+            );
+            let press = press.unwrap_or_else(|| panic!("no press for {path}"));
+            assert!(press.plain && !press.download && !press.opener);
+            ask(&view, "swap.href='https://other.invalid/before'");
+        }
+    }
+    let (_, url, press) = click(3, 0);
     assert_eq!(
-        opened.borrow().as_slice(),
-        [("https://peek.invalid/shift".to_owned(), true, false)]
+        (url.as_str(), press),
+        ("https://other.invalid/script", None)
     );
-    // Alt asks to save what the link leads to.
-    ask(
-        &view,
-        "a.href=URL.createObjectURL(new Blob(['x'],{type:'text/html'}))",
+    // Ctrl and Shift are not a plain press.
+    for modifiers in [2, 8] {
+        assert!(click(1, modifiers).2.is_some_and(|press| !press.plain));
+    }
+    assert_eq!(
+        ask(
+            &view,
+            "typeof zephiumLinkPressed+typeof globalThis.listening"
+        ),
+        "\"undefinedundefined\"",
+        "the page sees none of it"
     );
-    click(1);
-    until(|| !saved.borrow().is_empty(), 10);
-    assert_eq!(opened.borrow().len(), 1);
+    drop(hearing);
     drop(view);
     drop(context);
     drop(window);

@@ -470,7 +470,9 @@ impl Shell {
                 }
             }
             EngineEvent::NewWindowRequested { id, url } => self.open_linked_tab(id, &url),
-            EngineEvent::LinkPeekRequested { id, url } => self.open_peek(id, &url),
+            EngineEvent::LinkPeekRequested { id, url, in_place } => {
+                self.open_peek(id, &url, in_place)
+            }
             EngineEvent::WorkPageFavicon {
                 profile,
                 page_url,

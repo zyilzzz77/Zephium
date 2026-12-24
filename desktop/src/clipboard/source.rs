@@ -103,6 +103,13 @@ pub(super) fn classify(facts: &Facts) -> Result<Origin, Skip> {
     if facts.pages == Some(Pages::Private) {
         return Err(Skip::PrivateOwner);
     }
+    // A screenshot shows whatever was on the screen, and its tool can copy it
+    // long after: one may be of private tabs for as long as there are any.
+    if (facts.private_open || facts.private_recent)
+        && facts.exe.as_deref().is_some_and(takes_screenshots)
+    {
+        return Err(Skip::PrivateRecent);
+    }
     if facts.private_open && !facts.owner_named {
         return Err(Skip::OwnerUnknown);
     }
@@ -189,6 +196,18 @@ pub(super) fn maker<D: Desktop>(
         Some(process) => (Some(process), true),
         None => (front.and_then(itself), false),
     }
+}
+
+/// Whether a program is one of Windows' own screenshot tools: today's Snipping
+/// Tool, and the two that did its work on earlier versions.
+pub(super) fn takes_screenshots(exe: &str) -> bool {
+    [
+        "SnippingTool.exe",
+        "ScreenClippingHost.exe",
+        "ScreenSketch.exe",
+    ]
+    .iter()
+    .any(|known| exe.eq_ignore_ascii_case(known))
 }
 
 pub(super) fn is_webview_host(exe: &str) -> bool {
@@ -343,6 +362,41 @@ mod tests {
             owner_named: true,
             exe: Some(exe.into()),
             ..Facts::default()
+        }
+    }
+
+    #[test]
+    fn only_windows_own_tools_take_screenshots() {
+        for tool in [
+            "SnippingTool.exe",
+            "screenclippinghost.EXE",
+            "ScreenSketch.exe",
+        ] {
+            assert!(takes_screenshots(tool), "{tool}");
+            // Taken over a private window, one is refused like any copy.
+            let private = Facts {
+                private_open: true,
+                private_shown: true,
+                ..program(tool)
+            };
+            assert_eq!(classify(&private), Err(Skip::PrivateShown));
+            // It may be of private tabs set aside, or left a moment ago.
+            for facts in [
+                Facts {
+                    private_open: true,
+                    ..program(tool)
+                },
+                Facts {
+                    private_recent: true,
+                    ..program(tool)
+                },
+            ] {
+                assert_eq!(classify(&facts), Err(Skip::PrivateRecent), "{tool}");
+            }
+            assert_eq!(classify(&program(tool)), Ok(Origin::Windows));
+        }
+        for other in ["mspaint.exe", "SnippingTool.exe.bak", "svchost.exe", ""] {
+            assert!(!takes_screenshots(other), "{other}");
         }
     }
 

@@ -16,6 +16,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 import LinkPeek from "../components/LinkPeek.svelte";
 
+const onfail = vi.fn();
 const revision = (n: number) => n.toString(16).padStart(32, "0");
 const tab = (n: number, more: Partial<TabView> = {}) =>
   ({
@@ -30,6 +31,7 @@ const tab = (n: number, more: Partial<TabView> = {}) =>
   }) as TabView;
 const view = (n: number, more: Partial<TabView> = {}): PeekView => ({
   mini: { window: 7, tab: tab(n, more), spaces: [], space: null, pinned: false },
+  expanded: false,
   layout: {
     area: { x: 100, y: 10, width: 800, height: 600 },
     card: { x: 172, y: 58, width: 656, height: 504 },
@@ -51,7 +53,7 @@ afterEach(() => {
 });
 
 test("the bar names the page and the ground leaves its place free", async () => {
-  await render(LinkPeek);
+  await render(LinkPeek, { onfail });
   expect(native.backdrop).not.toHaveBeenCalled();
   send("zephium:peek", view(1));
   const shell = document.querySelector<HTMLElement>("[data-zephium-mini-tab]");
@@ -70,11 +72,12 @@ test("the bar names the page and the ground leaves its place free", async () => 
 });
 
 test("each control asks native for its own action, and Escape closes", async () => {
-  await render(LinkPeek);
+  await render(LinkPeek, { onfail });
   send("zephium:peek", view(1, { can_go_back: true }));
   for (const [name, action] of [
     ["Back", "back"],
     ["Reload", "reload"],
+    ["Fill the page area", "resize"],
     ["Open as tab", "open_as_tab"],
     ["Open in Split View", "open_in_split"],
     ["Close (Esc)", "close"],
@@ -88,7 +91,7 @@ test("each control asks native for its own action, and Escape closes", async () 
 });
 
 test("a click beside the card closes it, and once gone nothing is left", async () => {
-  await render(LinkPeek);
+  await render(LinkPeek, { onfail });
   send("zephium:peek", view(1, { url: "http://plain.example/" }));
   await expect.element(page.getByRole("img", { name: "Not secure" })).toBeVisible();
   document.querySelector<HTMLElement>(".ground")?.click();
@@ -101,4 +104,37 @@ test("a click beside the card closes it, and once gone nothing is left", async (
   native.act.mockClear();
   await userEvent.keyboard("{Escape}");
   expect(native.act).not.toHaveBeenCalled();
+});
+
+test("filled, only the bar is left of the ground, and it offers the way back", async () => {
+  await render(LinkPeek, { onfail });
+  const full = view(1);
+  full.expanded = true;
+  full.layout = {
+    area: { x: 100, y: 10, width: 800, height: 600 },
+    card: { x: 100, y: 10, width: 800, height: 600 },
+    page: { x: 100, y: 54, width: 800, height: 556 },
+  };
+  send("zephium:peek", full);
+  await vi.waitFor(() =>
+    expect(native.cuts).toHaveBeenLastCalledWith("peek", [
+      { x: 100, y: 10, width: 800, height: 44, radius: 0 },
+    ]),
+  );
+  // Every control stands inside what is left free of the page.
+  for (const button of document.querySelectorAll(".bar button")) {
+    const box = button.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(10);
+    expect(box.bottom).toBeLessThanOrEqual(54);
+  }
+  await page.getByRole("button", { name: "Back to floating size" }).click();
+  expect(native.act).toHaveBeenLastCalledWith("resize");
+});
+
+test("a control native refuses says so", async () => {
+  native.act.mockResolvedValue({ accepted: false, operation_id: null });
+  await render(LinkPeek, { onfail });
+  send("zephium:peek", view(1));
+  await page.getByRole("button", { name: "Close (Esc)" }).click();
+  await vi.waitFor(() => expect(onfail).toHaveBeenCalledOnce());
 });

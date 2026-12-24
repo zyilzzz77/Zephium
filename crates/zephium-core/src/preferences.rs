@@ -88,6 +88,7 @@ pub const KEYS: &[&str] = &[
     "clipboard.expire",
     "screenshot.auto-save",
     "screenshot.auto-copy",
+    "screenshot.windows",
     "peek.trigger",
 ];
 
@@ -361,8 +362,8 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         "ui.smooth-scroll-intensity" => percent(value),
         // Days a clipboard entry without a pin outlives its last use.
         "clipboard.expire" => matches!(value, "never" | "7" | "30"),
-        // The key that opens a link in a preview when held for the click.
-        "peek.trigger" => matches!(value, "shift" | "alt" | "off"),
+        // Which links open in a preview by themselves.
+        "peek.trigger" => matches!(value, "auto" | "auto-all" | "menu" | "off"),
         "download-indicator.visibility" => matches!(value, "activity" | "always" | "off"),
         "download-indicator.completion" => matches!(value, "2" | "3" | "5" | "10" | "manual"),
         "download-indicator.show-percentage" | "download-indicator.show-speed" => {
@@ -409,6 +410,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         | "clipboard.record-source"
         | "screenshot.auto-save"
         | "screenshot.auto-copy"
+        | "screenshot.windows"
         | "focus.breaks" => {
             matches!(value, "true" | "false")
         }

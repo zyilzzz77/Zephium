@@ -96,6 +96,7 @@ async function drawBox() {
   element.setPointerCapture = () => {};
   press("pointerdown", 240, 320, element);
   press("pointermove", 440, 420, element);
+  await expect.element(page.getByText("300 × 150 px")).toBeVisible();
   press("pointerup", 440, 420, element);
   await expect.element(page.getByRole("spinbutton", { name: "Width in pixels" })).toHaveValue(300);
 }
@@ -144,7 +145,7 @@ test("copy only and save say so, and Escape forgets the picture", async () => {
 test("the visible area is the picture taken, the full page a new one", async () => {
   await render(ScreenshotChrome);
   await screenshot.take("region");
-  await page.getByRole("button", { name: "Visible area" }).click();
+  await page.getByRole("button", { name: "Visible page" }).click();
   expect(native.finish).toHaveBeenCalledWith("shot", null, "settings");
   await screenshot.take("region");
   native.take.mockResolvedValue({ ...taken, shot: { ...taken.shot, clamped: true } });
@@ -166,4 +167,10 @@ test("the notice's picture is dragged out as the saved file", async () => {
   expect(native.drag).toHaveBeenCalledExactlyOnceWith({ kind: "screenshot", token: "done" });
   await page.getByRole("button", { name: "Open folder" }).click();
   expect(native.action).toHaveBeenCalledWith("done", "reveal");
+});
+
+test("a screenshot Windows took is shown the same way", async () => {
+  await render(ScreenshotChrome);
+  window.dispatchEvent(new CustomEvent("zephium:screenshot-taken", { detail: taken.shot }));
+  await expect.element(page.getByTitle("Drag file to another app or tab")).toBeVisible();
 });

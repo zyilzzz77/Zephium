@@ -293,35 +293,43 @@ pub struct PeekLayout {
     pub page: Rect,
 }
 
-/// Centres a preview over the pages in `area`. None when they leave no room
-/// for one.
-pub fn peek(area: Rect) -> Option<PeekLayout> {
+/// Centres a preview over the pages in `area`, or fills it when `expanded`.
+/// None when they leave no room for one.
+pub fn peek(area: Rect, expanded: bool) -> Option<PeekLayout> {
+    let inset = if expanded { 0.0 } else { PEEK_PAGE_INSET };
     let side = |whole: f64, share: f64, least: f64| {
         let most = whole - 2.0 * PEEK_MARGIN;
         (whole * share).max(least).min(most).round()
     };
-    let width = side(area.width, 0.82, PEEK_MIN.width);
-    let height = side(area.height, 0.84, PEEK_MIN.height);
+    let (width, height) = if expanded {
+        (area.width, area.height)
+    } else {
+        (
+            side(area.width, 0.82, PEEK_MIN.width),
+            side(area.height, 0.84, PEEK_MIN.height),
+        )
+    };
     let page = Rect::new(
         0.0,
         0.0,
-        width - 2.0 * PEEK_PAGE_INSET,
-        height - PEEK_BAR_HEIGHT - PEEK_PAGE_INSET,
+        width - 2.0 * inset,
+        height - PEEK_BAR_HEIGHT - inset,
     );
     if !(page.width >= 160.0 && page.height >= 120.0) {
         return None;
     }
-    let x = (area.x + (area.width - width) / 2.0).round();
-    let y = (area.y + (area.height - height) / 2.0).round();
+    let (x, y) = if expanded {
+        (area.x, area.y)
+    } else {
+        (
+            (area.x + (area.width - width) / 2.0).round(),
+            (area.y + (area.height - height) / 2.0).round(),
+        )
+    };
     Some(PeekLayout {
         area,
         card: Rect::new(x, y, width, height),
-        page: Rect::new(
-            x + PEEK_PAGE_INSET,
-            y + PEEK_BAR_HEIGHT,
-            page.width,
-            page.height,
-        ),
+        page: Rect::new(x + inset, y + PEEK_BAR_HEIGHT, page.width, page.height),
     })
 }
 
@@ -330,11 +338,11 @@ mod tests {
     #[test]
     fn a_preview_is_centred_over_the_pages_and_shrinks_with_them() {
         let area = Rect::new(240.0, 8.0, 1000.0, 800.0);
-        let wide = peek(area).unwrap();
+        let wide = peek(area, false).unwrap();
         assert_eq!((wide.card.width, wide.card.height), (820.0, 672.0));
         assert_eq!(wide.card.x - area.x, 90.0);
         assert_eq!(wide.page.y, wide.card.y + PEEK_BAR_HEIGHT);
-        let small = peek(Rect::new(0.0, 0.0, 420.0, 340.0)).unwrap();
+        let small = peek(Rect::new(0.0, 0.0, 420.0, 340.0), false).unwrap();
         assert_eq!((small.card.width, small.card.height), (388.0, 308.0));
         for layout in [wide, small] {
             assert!(layout.page.x >= layout.card.x);
@@ -342,8 +350,20 @@ mod tests {
             assert!(layout.page.y + layout.page.height <= layout.card.y + layout.card.height);
             assert!(layout.card.x >= layout.area.x && layout.card.y >= layout.area.y);
         }
-        assert_eq!(peek(Rect::new(0.0, 0.0, 150.0, 100.0)), None);
-        assert_eq!(peek(Rect::new(0.0, 0.0, f64::NAN, 100.0)), None);
+        assert_eq!(peek(Rect::new(0.0, 0.0, 150.0, 100.0), false), None);
+        assert_eq!(peek(Rect::new(0.0, 0.0, f64::NAN, 100.0), true), None);
+        // Filled, only its bar is left of the chrome over the pages.
+        let full = peek(area, true).unwrap();
+        assert_eq!(full.card, area);
+        assert_eq!(
+            full.page,
+            Rect::new(
+                area.x,
+                area.y + PEEK_BAR_HEIGHT,
+                area.width,
+                area.height - PEEK_BAR_HEIGHT
+            )
+        );
     }
 
     use super::*;

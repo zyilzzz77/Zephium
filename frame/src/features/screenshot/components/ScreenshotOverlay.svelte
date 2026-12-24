@@ -55,6 +55,12 @@
     | { kind: "move"; x: number; y: number; box: Box }
     | { kind: "resize"; x: number; y: number; box: Box; handle: Handle };
   let drag: Drag | null = null;
+  /** Where the pointer is while a box is drawn or pulled, for its size. */
+  let pointer = $state<{ x: number; y: number } | null>(null);
+  function release() {
+    drag = null;
+    pointer = null;
+  }
 
   /** Where the pointer is, in the picture's pixels. */
   function at(event: PointerEvent) {
@@ -87,6 +93,7 @@
       box = resize(drag.box, drag.handle, dx, dy, bounds, RATIOS[ratio]);
     // A press without a stroke leaves the box that was there.
     else if (Math.hypot(dx, dy) >= MIN_SIDE) box = draw(drag, now, bounds, RATIOS[ratio]);
+    if (box) pointer = { x: now.x / scale, y: now.y / scale };
   }
 
   function chooseRatio(next: RatioName) {
@@ -165,8 +172,8 @@
   use:airspaceCut={{ key: "screenshot", active: true, radius: 8 }}
   onpointerdown={down}
   onpointermove={moved}
-  onpointerup={() => (drag = null)}
-  onpointercancel={() => (drag = null)}
+  onpointerup={release}
+  onpointercancel={release}
 >
   <img src={shot.image} alt="" draggable="false" />
   {#if box}
@@ -180,9 +187,19 @@
     >
       {#each HANDLES as handle (handle)}<span class="handle" data-handle={handle}></span>{/each}
     </div>
+    {#if pointer}
+      <span
+        class="badge"
+        data-left={pointer.x > frame.width - 130 || undefined}
+        data-up={pointer.y > frame.height - 48 || undefined}
+        style:left={`${pointer.x}px`}
+        style:top={`${pointer.y}px`}>{box.width} × {box.height} px</span
+      >
+    {/if}
     <div
       class="bar"
       data-controls
+      hidden={pointer !== null}
       style:left={`${barLeft}px`}
       style:top={`${barTop}px`}
       bind:clientWidth={barWidth}
@@ -227,7 +244,15 @@
     <p class="hint">{m.screenshot_hint()}</p>
   {/if}
 
-  <div class="modes" data-controls>
+  <div class="modes" data-controls hidden={pointer !== null}>
+    <span class="mode" aria-current="true">{m.screenshot_crop()}</span>
+    <Button size="compact" variant="ghost" onclick={() => void screenshot.finish(null, "settings")}
+      >{m.screenshot_visible()}</Button
+    >
+    <Button size="compact" variant="ghost" onclick={() => void screenshot.takeFull()}
+      >{m.screenshot_full()}</Button
+    >
+    <span class="rule" aria-hidden="true"></span>
     <SegmentedControl
       label={m.screenshot_ratio()}
       size="compact"
@@ -238,13 +263,6 @@
       }))}
       onchange={(value) => chooseRatio(value as RatioName)}
     />
-    <span class="rule" aria-hidden="true"></span>
-    <Button size="compact" variant="ghost" onclick={() => void screenshot.finish(null, "settings")}
-      >{m.screenshot_visible()}</Button
-    >
-    <Button size="compact" variant="ghost" onclick={() => void screenshot.takeFull()}
-      >{m.screenshot_full()}</Button
-    >
     <IconButton
       icon={Cancel01Icon}
       label={m.screenshot_close()}
@@ -405,6 +423,45 @@
 
   input:focus-visible {
     outline: 2px solid var(--color-ring);
+  }
+
+  /* Out of the way while the pointer is at work. */
+  .bar[hidden],
+  .modes[hidden] {
+    display: none;
+  }
+
+  .mode {
+    padding: 4px 10px;
+    border-radius: var(--radius-control-compact);
+    background: var(--color-fill-active);
+    font-size: var(--text-caption);
+    font-weight: 550;
+  }
+
+  .badge {
+    position: absolute;
+    padding: 3px 8px;
+    border-radius: var(--radius-inset);
+    background: var(--color-raised);
+    color: var(--color-text);
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    translate: 14px 16px;
+    white-space: nowrap;
+  }
+
+  .badge[data-left] {
+    translate: calc(-100% - 12px) 16px;
+  }
+
+  .badge[data-up] {
+    translate: 14px calc(-100% - 12px);
+  }
+
+  .badge[data-left][data-up] {
+    translate: calc(-100% - 12px) calc(-100% - 12px);
   }
 
   .hint {

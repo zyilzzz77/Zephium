@@ -754,6 +754,16 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         let navigation_site_scope = site_scope.clone();
         let navigation = NavigationEpochTracker::new();
+        #[cfg(target_os = "windows")]
+        let link_presses = crate::platform::imp::link_presses::LinkPresses::default();
+        #[cfg(target_os = "windows")]
+        let opens_in_peek = super::peek::opens_here(
+            link_presses.clone(),
+            navigation.clone(),
+            event_permit.clone(),
+            self.sink.clone(),
+            id.clone(),
+        );
         #[cfg(all(
             feature = "agentic-browser",
             any(target_os = "macos", target_os = "windows")
@@ -1263,6 +1273,10 @@ impl EngineHost {
                     return false;
                 }
                 #[cfg(target_os = "windows")]
+                if admitted && opens_in_peek(target.as_str()) {
+                    return false;
+                }
+                #[cfg(target_os = "windows")]
                 if admitted {
                     navigation_site_scope.navigating(&target);
                 }
@@ -1479,7 +1493,11 @@ impl EngineHost {
             let popup_sink = self.sink.clone();
             let popup_app_link = app_link.clone();
             let popup_policy = popup_policy.clone();
+            #[cfg(target_os = "windows")]
+            let popup_presses = link_presses.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                #[cfg(target_os = "windows")]
+                let pressed = popup_presses.take(&url);
                 let url = super::popup_sites::new_window_target(url);
                 let clicked = popup_policy.clicked(features.user_initiated);
                 #[cfg(target_os = "windows")]
@@ -1515,8 +1533,23 @@ impl EngineHost {
                     // only a pop-up of its own size needs its opener.
                     let within = features.size.is_none() && super::peek::page_floats(source.get());
                     let committed = tracker.committed_snapshot().map(|(_, url)| url);
-                    let target = (within || peek)
-                        .then(|| super::peek::target(&url, committed.as_deref()))
+                    let auto = clicked
+                        && pressed.as_ref().is_some_and(|link| {
+                            zephium_core::link_peek::previews(
+                                super::peek::mode(),
+                                link,
+                                &url,
+                                zephium_core::link_peek::Opening::Window {
+                                    sized: features.size.is_some(),
+                                },
+                                committed.as_deref(),
+                            )
+                        });
+                    let target = (within || peek || auto)
+                        .then(|| {
+                            zephium_core::link_peek::previewable(&url, committed.as_deref())
+                                .map(String::from)
+                        })
                         .flatten();
                     if let Some(url) = target {
                         permit.emit(
@@ -1530,6 +1563,7 @@ impl EngineHost {
                                 EngineEvent::LinkPeekRequested {
                                     id: source.get(),
                                     url,
+                                    in_place: false,
                                 }
                             },
                         );
@@ -1707,6 +1741,19 @@ impl EngineHost {
                         args,
                     );
                     menu_save.menu(&menu_navigation, args, admitted);
+                    if admitted {
+                        let (permit, sink) = (menu_permit.clone(), menu_sink.clone());
+                        let item = menu_item.get();
+                        let _ = super::peek::offer_screenshot(controller, args, move || {
+                            permit.emit(
+                                &sink,
+                                EngineEvent::ShortcutPressed {
+                                    item,
+                                    command: "screenshot.show".to_owned(),
+                                },
+                            );
+                        });
+                    }
                     if admitted && !super::peek::page_floats(menu_item.get()) {
                         let (permit, sink) = (menu_permit.clone(), menu_sink.clone());
                         let id = menu_item.get();
@@ -1717,7 +1764,14 @@ impl EngineHost {
                             args,
                             committed.as_deref(),
                             move |url| {
-                                permit.emit(&sink, EngineEvent::LinkPeekRequested { id, url });
+                                permit.emit(
+                                    &sink,
+                                    EngineEvent::LinkPeekRequested {
+                                        id,
+                                        url,
+                                        in_place: false,
+                                    },
+                                );
                             },
                         );
                     }
@@ -1749,19 +1803,6 @@ impl EngineHost {
                 builder = builder
                     .with_download_policy(DownloadPolicy::UseHandlers)
                     .with_native_download_handler(move |controller, event| {
-                        let peek = super::peek::alt_clicked_link(controller, event, || {
-                            download_navigation.committed_snapshot().map(|(_, url)| url)
-                        });
-                        if let Some(url) = peek {
-                            download_permit.emit(
-                                &download_sink,
-                                EngineEvent::LinkPeekRequested {
-                                    id: download_item.get(),
-                                    url,
-                                },
-                            );
-                            return;
-                        }
                         if let Some(manager) = downloads.upgrade() {
                             let initial = initial_download.replace(false)
                                 && std::time::Instant::now() <= initial_download_deadline;
@@ -3036,6 +3077,11 @@ impl EngineHost {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             automatic_pip_sequence: Rc::new(Cell::new(0)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(target_os = "windows")]
+            _link_hearing: {
+                use wry::WebViewExtWindows;
+                link_presses.hear(&view.webview())
+            },
             automatic_pip_after_fullscreen: std::cell::RefCell::new(None),
             favicon_watch: Cell::new(0),
             #[cfg(target_os = "macos")]

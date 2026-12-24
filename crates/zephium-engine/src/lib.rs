@@ -122,8 +122,8 @@ pub fn set_reduce_motion(_reduce: bool) {}
 pub use host::smooth_scroll::SmoothScroll;
 
 #[cfg(target_os = "windows")]
-pub use host::peek::set_peek_menu_label;
-pub use host::peek::{set_peek_trigger, PeekTrigger};
+pub use host::peek::set_page_menu_labels;
+pub use host::peek::{set_link_peek, LinkPeek};
 /// The key command a link preview's page answers Escape with.
 pub const PEEK_CLOSE_COMMAND: &str = "peek.close";
 
@@ -3628,13 +3628,11 @@ impl Engine for WebviewEngine {
     }
 
     fn float_window(&self, window: WindowId) -> NativeDispatch {
-        NativeDispatch::from_scheduled(self.run(move || {
-            let _ = host::try_with(move |host| {
-                if !host.float_window(window) {
-                    eprintln!("engine: a link preview had no place of its own");
-                }
-            });
-        }))
+        if !self.hosts_peek() {
+            return NativeDispatch::Unsupported;
+        }
+        host::peek::float(window);
+        NativeDispatch::Scheduled
     }
 
     fn focus_page(&self, id: ItemId) -> NativeDispatch {

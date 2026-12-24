@@ -81,6 +81,11 @@ export function takeFull() {
   return take("full");
 }
 
+/** One saved elsewhere, such as Windows' own. */
+export function announce(shot: ScreenshotView) {
+  taken = shot;
+}
+
 export function dismiss(token: string) {
   if (taken?.token !== token) return;
   taken = null;

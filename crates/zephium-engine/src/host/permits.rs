@@ -222,6 +222,8 @@ pub(super) fn queue_navigation_commit(
         if host.rearm_navigation_presentation(id, &queued_permit, &queued_navigation, epoch) {
             host.emit_navigation_observation(id, &queued_permit, &queued_navigation, epoch);
             host.apply_popup_policy(id);
+            #[cfg(target_os = "windows")]
+            host.listen_for_links(id);
         }
     });
     if !admitted {

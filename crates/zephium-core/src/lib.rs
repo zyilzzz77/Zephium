@@ -25,6 +25,7 @@ pub mod injection;
 pub mod item;
 pub mod items;
 pub mod layout;
+pub mod link_peek;
 pub mod macos;
 /// What a tab's media is doing, and which tab the sidebar's player follows.
 pub mod media;

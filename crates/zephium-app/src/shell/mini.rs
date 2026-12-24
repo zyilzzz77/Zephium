@@ -533,6 +533,7 @@ impl Shell {
                     return self.promote_peek(false);
                 }
                 crate::MiniAction::OpenInSplit => return self.promote_peek(true),
+                crate::MiniAction::Resize => return self.resize_peek(),
                 crate::MiniAction::KeepOnTop(_) | crate::MiniAction::Unbuilt => {
                     return operation_result(
                         OperationOutcome::Rejected,
@@ -543,7 +544,7 @@ impl Shell {
             }
         }
         match action {
-            crate::MiniAction::OpenInSplit => operation_result(
+            crate::MiniAction::OpenInSplit | crate::MiniAction::Resize => operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::UnsupportedCommand,
             ),

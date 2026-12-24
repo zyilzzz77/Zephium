@@ -13,6 +13,8 @@ pub(super) struct PeekOrigin {
     /// Where it lies now, as the chrome was told. None while something of the
     /// browser's own covers the pages.
     layout: std::cell::Cell<Option<PeekLayout>>,
+    /// It fills the pages' area, its bar still above it.
+    expanded: std::cell::Cell<bool>,
 }
 
 impl PeekOrigin {
@@ -25,6 +27,7 @@ impl PeekOrigin {
         };
         zephium_ipc::PeekView {
             mini,
+            expanded: self.expanded.get(),
             layout: self.layout.get().map(|layout| zephium_ipc::PeekLayoutView {
                 area: rect(layout.area),
                 card: rect(layout.card),
@@ -56,13 +59,20 @@ impl Shell {
     }
 
     /// Opens a link of page `source` over it. Where no preview can be shown
-    /// the link opens as any other new window does.
-    pub(super) fn open_peek(&mut self, source: ItemId, url: &str) {
+    /// the link opens as the page would have had it: `in_place` of itself, or
+    /// as any other new window does.
+    pub(super) fn open_peek(&mut self, source: ItemId, url: &str, in_place: bool) {
         if let Some(window) = self.peek_showing(source) {
             let _ = self.navigate_mini(window, url);
             return;
         }
-        if !self.begin_peek(source, url) {
+        if self.begin_peek(source, url) {
+            return;
+        }
+        if in_place && self.items.tab(source).is_some() {
+            let effects = self.items.navigate(source, url);
+            self.commit(effects);
+        } else {
             self.open_linked_tab(source, url);
         }
     }
@@ -92,7 +102,7 @@ impl Shell {
         }) else {
             return false;
         };
-        let Some(layout) = self.peek_layout() else {
+        let Some(layout) = self.peek_layout(false) else {
             return false;
         };
         if let Some(open) = self.peek_window() {
@@ -121,6 +131,7 @@ impl Shell {
                 PeekOrigin {
                     opener,
                     layout: std::cell::Cell::new(Some(layout)),
+                    expanded: std::cell::Cell::new(false),
                 },
             ),
         );
@@ -132,7 +143,7 @@ impl Shell {
 
     /// Where a preview would lie now. None while the pages are covered, out
     /// of sight or too small.
-    fn peek_layout(&self) -> Option<PeekLayout> {
+    fn peek_layout(&self, expanded: bool) -> Option<PeekLayout> {
         if !self.window_visible
             || self.page_permission_modal()
             || self.chrome_modal
@@ -143,18 +154,35 @@ impl Shell {
             return None;
         }
         let main = self.windows.focused()?;
-        layout::peek(layout::compute(main.size, main.mode, main.metrics, true).content?)
+        let area = layout::compute(main.size, main.mode, main.metrics, true).content?;
+        layout::peek(area, expanded)
     }
 
     /// The same, told to the chrome when it changed.
     pub(super) fn settle_peek_layout(&self, peek: &PeekOrigin) -> Option<PeekLayout> {
-        let layout = self.peek_layout();
+        let layout = self.peek_layout(peek.expanded.get());
         if peek.layout.replace(layout) != layout {
             if let Some(window) = self.peek_window() {
                 self.project_mini(window);
             }
         }
         layout
+    }
+
+    /// Fills the pages' area with the preview, or floats it again.
+    pub(super) fn resize_peek(&mut self) -> OperationDisposition {
+        let expanded = self
+            .peek_window()
+            .and_then(|window| self.mini.windows.get(&window)?.peek())
+            .map(|peek| &peek.expanded);
+        let Some(expanded) = expanded else {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        };
+        expanded.set(!expanded.get());
+        // Lays the page out anew and tells the chrome where.
+        let mut native = NativeWork::default();
+        native.record(self.relayout());
+        mutation_result(native)
     }
 
     /// Ends a preview whose tab is no longer the one in front: another tab,

@@ -570,7 +570,7 @@ impl EngineHost {
                 );
             }
         });
-        if self.floating.contains(&window) {
+        if super::peek::floating(window) {
             stage.float();
         }
         self.stages.insert(window, stage.clone());
@@ -702,7 +702,7 @@ impl EngineHost {
     /// with the native window it was shown in.
     pub(crate) fn release_window(&mut self, window: WindowId) {
         #[cfg(target_os = "windows")]
-        if self.floating.remove(&window) {
+        if super::peek::sink(window) {
             // The preview's page is already under the main window: it is only
             // hidden, until a tab takes it or its view ends.
             if let Some(stage) = self.stages.remove(&window) {

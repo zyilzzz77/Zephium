@@ -2085,10 +2085,12 @@ pub enum EngineEvent {
         id: ItemId,
         url: String,
     },
-    /// The person asked for a link on this page to open in a preview over it.
+    /// A link the person used on this page is to open in a preview over it.
     LinkPeekRequested {
         id: ItemId,
         url: String,
+        /// The page would have gone there itself, not opened a new window.
+        in_place: bool,
     },
     PermissionRequested {
         id: ItemId,

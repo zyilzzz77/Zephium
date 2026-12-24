@@ -46,6 +46,7 @@
 <SettingsGroup title={m.screenshot_settings_group()}>
   <PreferenceSwitch id="screenshot.auto-save" preference="screenshot.auto-save" />
   <PreferenceSwitch id="screenshot.auto-copy" preference="screenshot.auto-copy" />
+  <PreferenceSwitch id="screenshot.windows" preference="screenshot.windows" />
   <SettingsRow
     settingId="screenshot.folder"
     title={m.screenshot_folder()}

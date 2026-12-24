@@ -632,11 +632,18 @@ decoded. Pictures wait in memory and are served to the main interface by token a
 Files are written whole under a name nothing has yet, which carries the page's host and
 the time, never its path or query; a private page leaves no host. Only the native picker
 sets another folder. A private page's picture is never written into the clipboard
-history and asks Windows' own to leave it out.
+history and asks Windows' own to leave it out. Windows' own screenshots, known by the program
+that put them on the clipboard, are saved beside them while that is switched on, never
+while a private window is in front. With the clipboard history off nothing else copied
+is read.
 
-**Link previews (Windows).** A preview is asked for by a held key on a real click, as
-WebView2 reports it, or from the page's native menu; no page script takes part. Only
-ordinary web addresses are previewed. The page runs in the storage partition of the
+**Link previews (Windows).** A link opens in a preview by itself when the person plainly
+presses one that would open a tab or leave the site (`zephium-core/src/link_peek.rs`).
+Which link was pressed is told by a listener in an isolated world, which the page
+neither sees nor can speak for; it is believed for one opening of that exact address.
+Whatever is not such a press goes its usual way: scripts' own windows, sized pop-ups,
+downloads, `rel=opener` links, Ctrl and middle clicks, and addresses that sign people in
+or take payment. Only ordinary web addresses are previewed. The page runs in the storage partition of the
 Space it was opened from, private ones included, and passes the same presentation check
 as a mini window: its bar must show the exact address before the page appears. One
 preview is open at most. It ends, view and all, with the tab it lies over, and becomes a

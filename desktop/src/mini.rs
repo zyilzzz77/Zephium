@@ -755,6 +755,8 @@ pub(crate) enum PeekIntent {
     Reload,
     OpenAsTab,
     OpenInSplit,
+    /// Fills the pages' area, or floats again.
+    Resize,
     Close,
 }
 
@@ -773,28 +775,32 @@ pub(crate) fn peek_action(caller: WebviewWindow, action: PeekIntent) -> Operatio
         PeekIntent::Reload => MiniAction::Reload,
         PeekIntent::OpenAsTab => MiniAction::OpenInMain,
         PeekIntent::OpenInSplit => MiniAction::OpenInSplit,
+        PeekIntent::Resize => MiniAction::Resize,
         PeekIntent::Close => MiniAction::Close,
     };
     act(caller.app_handle(), window, action)
 }
 
-/// Follows the preference that says which held key opens a preview.
+/// Follows the preference that says which links open in a preview.
 pub(crate) fn peek_preference_changed(key: &str, value: &str) {
     if key == PEEK_TRIGGER {
-        zephium_engine::set_peek_trigger(zephium_engine::PeekTrigger::parse(Some(value)));
+        zephium_engine::set_link_peek(zephium_engine::LinkPeek::parse(Some(value)));
     }
 }
 
 /// Names the page menu's item in the interface's language, and reads which
-/// key opens a preview.
+/// links open one.
 pub(crate) fn init_peek(trigger: Option<String>) {
-    zephium_engine::set_peek_trigger(zephium_engine::PeekTrigger::parse(trigger.as_deref()));
+    zephium_engine::set_link_peek(zephium_engine::LinkPeek::parse(trigger.as_deref()));
     name_peek_menu();
 }
 
 pub(crate) fn name_peek_menu() {
     #[cfg(target_os = "windows")]
-    zephium_engine::set_peek_menu_label(crate::menu_text::label("Peek Link"));
+    zephium_engine::set_page_menu_labels(
+        crate::menu_text::label("Peek Link"),
+        crate::menu_text::label("Screenshot Area…"),
+    );
 }
 
 /// What a mini window's toolbar may ask of its page or its window.

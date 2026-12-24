@@ -320,6 +320,8 @@ pub enum MiniAction {
     OpenInMain,
     /// Puts a link preview's page beside the tab beneath it.
     OpenInSplit,
+    /// Fills the pages' area with a link preview, or floats it again.
+    Resize,
     /// The same, into the space the person picked.
     OpenInSpace(zephium_core::ids::SpaceId),
     Close,

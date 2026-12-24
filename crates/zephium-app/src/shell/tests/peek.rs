@@ -98,6 +98,7 @@ impl Peek {
             .handle(Command::Engine(EngineEvent::LinkPeekRequested {
                 id: from,
                 url: url.into(),
+                in_place: false,
             }));
     }
 
@@ -396,4 +397,64 @@ fn while_open_the_preview_is_the_page_in_front() {
     let context = peek.shell.window_context().unwrap();
     assert_eq!((context.tab, context.beneath), (Some(page), Some(opener)));
     assert_eq!(context.page.unwrap().url, "https://two.example/");
+}
+
+#[test]
+fn a_preview_fills_the_pages_area_and_floats_again() {
+    let mut peek = peek();
+    let opener = peek.page("https://one.example/");
+    peek.ask(opener, "https://two.example/");
+    let floating = peek.view().unwrap();
+    assert!(!floating.expanded);
+
+    assert!(done(&peek.act(crate::MiniAction::Resize)));
+    let full = peek.view().unwrap();
+    let layout = full.layout.expect("shown");
+    assert!(full.expanded);
+    assert_eq!(layout.card, layout.area);
+    assert_eq!(layout.page.width, layout.area.width);
+    // Its bar is never under the page.
+    assert_eq!(
+        layout.page.y,
+        layout.area.y + zephium_core::layout::PEEK_BAR_HEIGHT
+    );
+
+    // The window's size carries through, whichever way it is shown.
+    peek.shell
+        .handle(Command::SetWindowSize(Size::new(900.0, 700.0)));
+    let smaller = peek.view().unwrap();
+    assert!(smaller.expanded);
+    assert!(smaller.layout.unwrap().page.width < layout.page.width);
+
+    assert!(done(&peek.act(crate::MiniAction::Resize)));
+    let back = peek.view().unwrap();
+    assert!(!back.expanded);
+    let back = back.layout.unwrap();
+    assert!(back.page.y > back.card.y && back.card.y > back.area.y);
+    assert!(done(&peek.act(crate::MiniAction::Close)));
+    assert!(peek.view().is_none());
+}
+
+#[test]
+fn a_link_no_preview_can_show_goes_where_the_page_meant_it_to() {
+    let mut peek = peek();
+    let page = peek.page("https://one.example/");
+    peek.engine
+        .hosts_mini_windows
+        .store(false, std::sync::atomic::Ordering::Release);
+    let tabs = peek.tabs();
+    peek.shell
+        .handle(Command::Engine(EngineEvent::LinkPeekRequested {
+            id: page,
+            url: "https://two.example/".into(),
+            in_place: true,
+        }));
+    assert_eq!(peek.tabs(), tabs, "the same tab goes there");
+    assert!(peek
+        .engine
+        .calls()
+        .iter()
+        .any(|call| call.contains(&page.to_string()) && call.contains("https://two.example/")));
+    peek.ask(page, "https://three.example/");
+    assert_eq!(peek.tabs(), tabs + 1);
 }

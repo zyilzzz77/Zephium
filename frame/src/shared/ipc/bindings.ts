@@ -1002,6 +1002,7 @@ export const events = {
 	prismToolsChanged: makeEvent<PrismToolsChanged>("prism-tools-changed"),
 	resourceChanged: makeEvent<ResourceChanged>("resource-changed"),
 	runtimeStatusChanged: makeEvent<RuntimeStatusChanged>("runtime-status-changed"),
+	screenshotTaken: makeEvent<ScreenshotTaken>("screenshot-taken"),
 	searchChanged: makeEvent<SearchChanged>("search-changed"),
 	tabChanged: makeEvent<TabChanged>("tab-changed"),
 	uiCommand: makeEvent<UiCommand>("ui-command"),
@@ -3440,7 +3441,9 @@ export type PanelState = {
 export type PeekChanged = PeekView | null;
 
 /**  What the preview's bar may ask of it. */
-export type PeekIntent = "back" | "forward" | "reload" | "open_as_tab" | "open_in_split" | "close";
+export type PeekIntent = "back" | "forward" | "reload" | "open_as_tab" | "open_in_split" |
+/**  Fills the pages' area, or floats again. */
+"resize" | "close";
 
 /**  Where a link preview lies, in the interface's pixels. */
 export type PeekLayoutView = {
@@ -3461,6 +3464,8 @@ export type PeekRect = {
 /**  A link preview: a mini window's page over the main window's. */
 export type PeekView = {
 	mini: MiniView,
+	/**  It fills the pages' area; otherwise it floats over them. */
+	expanded: boolean,
 	/**  None while something of the browser's own covers the pages. */
 	layout: PeekLayoutView | null,
 };
@@ -4156,6 +4161,9 @@ export type ScreenshotRefusal =
 export type ScreenshotReply =
 /**  The picture to choose a part of, and where the page stands. */
 { kind: "ready"; token: string; image: string; width: number; height: number; frame: ScreenshotFrame } | { kind: "taken"; shot: ScreenshotView } | { kind: "refused"; reason: ScreenshotRefusal };
+
+/**  A screenshot Windows took was saved beside the browser's own. */
+export type ScreenshotTaken = ScreenshotView;
 
 export type ScreenshotView = {
 	token: string,

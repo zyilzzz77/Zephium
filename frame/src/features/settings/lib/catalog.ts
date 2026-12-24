@@ -532,10 +532,11 @@ export const fields = {
     windowsOnly: true,
     label: m.peek_trigger,
     description: m.peek_trigger_help,
-    initial: "shift",
+    initial: "auto",
     options: [
-      { value: "shift", label: m.peek_trigger_shift },
-      { value: "alt", label: m.peek_trigger_alt },
+      { value: "auto", label: m.peek_trigger_auto },
+      { value: "auto-all", label: m.peek_trigger_all },
+      { value: "menu", label: m.peek_trigger_menu },
       { value: "off", label: m.peek_trigger_off },
     ],
   },
@@ -551,6 +552,13 @@ export const fields = {
     windowsOnly: true,
     label: m.screenshot_auto_copy,
     description: m.screenshot_auto_copy_help,
+    initial: true,
+  },
+  "screenshot.windows": {
+    section: "downloads",
+    windowsOnly: true,
+    label: m.screenshot_windows,
+    description: m.screenshot_windows_help,
     initial: true,
   },
   "screenshot.folder": {

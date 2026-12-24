@@ -1787,6 +1787,10 @@ struct MiniChanged(zephium_ipc::MiniView);
 #[derive(Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
 struct PeekChanged(Option<zephium_ipc::PeekView>);
 
+/// A screenshot Windows took was saved beside the browser's own.
+#[derive(Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+struct ScreenshotTaken(screenshot::ScreenshotView);
+
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
 struct FaviconsChanged(zephium_ipc::FaviconsView);
 
@@ -2341,6 +2345,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             TabChanged,
             MiniChanged,
             PeekChanged,
+            ScreenshotTaken,
             ExtensionActionsChanged,
             ExtensionActionFailed,
             ExtensionActionShortcut,
@@ -8607,6 +8612,7 @@ fn finish_browser_setup(
                         #[cfg(target_os = "windows")]
                         focus_engine.window_foreground();
                         presence::report_app_active(resize_window.app_handle());
+                        screenshot::window_focused(resize_window.app_handle());
                     }
                     // Losing focus alone does not make a browser tab
                     // background work: audio and timers must continue. Only
@@ -9154,6 +9160,7 @@ pub fn run() {
                 network::init(&store);
                 autofill::init(app.handle().clone());
                 prism_downloads::init(app.handle().clone(), &data_dir);
+                screenshot::init(app.handle().clone());
                 clipboard::init(app.handle().clone(), store.clone(), &data_dir);
                 let startup = startup_recovery::begin(&data_dir);
                 let recovery_needed = match &startup {

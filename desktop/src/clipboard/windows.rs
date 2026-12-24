@@ -277,7 +277,9 @@ fn text_of(bytes: &[u8]) -> Result<String, Skip> {
 
 /// Reads the copy `expected` numbers, after checking it may be read at all.
 /// Text wins over the picture some programs add of it.
-pub(super) fn read(expected: u32) -> Result<Payload, Skip> {
+///
+/// With `pictures_only` text is never read.
+pub(super) fn read(expected: u32, pictures_only: bool) -> Result<Payload, Skip> {
     let clipboard = Open::new(None)?;
     // What was judged is what is read: a newer copy has its own notice.
     if sequence() != expected {
@@ -289,7 +291,7 @@ pub(super) fn read(expected: u32) -> Result<Payload, Skip> {
     if excluded(&clipboard) {
         return Err(Skip::Excluded);
     }
-    if available(CF_UNICODETEXT) {
+    if !pictures_only && available(CF_UNICODETEXT) {
         // Two bytes a unit, a unit at least one byte of UTF-8, and the end.
         let max = zephium_store::clipboard::MAX_CLIPBOARD_TEXT_BYTES * 2 + 64;
         return text_of(&clipboard.bytes(CF_UNICODETEXT, max)?).map(Payload::Text);
@@ -817,7 +819,7 @@ mod tests {
 
         put(&[text("teks uji")]);
         let first = next();
-        assert!(matches!(read(first), Ok(Payload::Text(value)) if value == "teks uji"));
+        assert!(matches!(read(first, false), Ok(Payload::Text(value)) if value == "teks uji"));
 
         // Each mark alone keeps the text from being read.
         for (name, value) in [
@@ -829,7 +831,7 @@ mod tests {
                 text("rahasia"),
                 (registered(name), value.to_le_bytes().to_vec()),
             ]);
-            assert_eq!(read(next()).err(), Some(Skip::Excluded));
+            assert_eq!(read(next(), false).err(), Some(Skip::Excluded));
         }
         put(&[
             text("boleh"),
@@ -839,12 +841,14 @@ mod tests {
             ),
         ]);
         let allowed = next();
-        assert!(matches!(read(allowed), Ok(Payload::Text(value)) if value == "boleh"));
-        assert_eq!(read(first).err(), Some(Skip::Changed));
+        assert!(matches!(read(allowed, false), Ok(Payload::Text(value)) if value == "boleh"));
+        assert_eq!(read(first, false).err(), Some(Skip::Changed));
+        // Where only pictures are asked for, text is not even read.
+        assert_eq!(read(allowed, true).err(), Some(Skip::Unsupported));
 
         // The history's own writing is heard and left alone, in both forms.
         assert!(write(&Content::Text("dari riwayat"), false).is_ok());
-        assert_eq!(read(next()).err(), Some(Skip::Own));
+        assert_eq!(read(next(), false).err(), Some(Skip::Own));
         let picture = super::super::picture::prepare(image::DynamicImage::new_rgb8(8, 6)).unwrap();
         let dib = super::super::picture::dib_of(&picture.png).unwrap();
         let both = Content::Picture {
@@ -852,12 +856,12 @@ mod tests {
             dib: &dib,
         };
         assert!(write(&both, false).is_ok());
-        assert_eq!(read(next()).err(), Some(Skip::Own));
+        assert_eq!(read(next(), false).err(), Some(Skip::Own));
         assert!(available(registered(w!("PNG"))) && available(CF_DIB));
 
         // A bitmap from another program is the same picture.
         put(&[(CF_DIB, dib)]);
-        let Ok(Payload::Dib(bytes)) = read(next()) else {
+        let Ok(Payload::Dib(bytes)) = read(next(), false) else {
             panic!("a bitmap was expected");
         };
         let decoded = super::super::picture::decode_dib(&bytes).unwrap();

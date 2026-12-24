@@ -214,6 +214,8 @@ struct ObservedView {
     _fullscreen_observer: crate::platform::imp::FullscreenObserver,
     #[cfg(target_os = "windows")]
     _favicon_observer: Option<crate::platform::imp::FaviconObserver>,
+    #[cfg(target_os = "windows")]
+    _link_hearing: Option<crate::platform::imp::link_presses::Hearing>,
     // Which icon watch of this view's document is current; an older watch's
     // reports are ignored.
     favicon_watch: Cell<u64>,
@@ -738,10 +740,6 @@ pub(crate) struct EngineHost {
     // `None` is a window that was released and may not have a stage again.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     window_parents: HashMap<WindowId, Option<ParentHandle>>,
-    // Windows without a native one of their own whose page lies over the
-    // main window's pages: link previews.
-    #[cfg(target_os = "windows")]
-    floating: HashSet<WindowId>,
     #[cfg(not(target_os = "macos"))]
     stages: HashMap<WindowId, crate::platform::imp::Stage>,
     // Native callback admission failure, exhausted stage retries, or

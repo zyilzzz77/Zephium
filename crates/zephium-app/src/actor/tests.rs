@@ -718,3 +718,53 @@ fn visit_title_wakes_do_not_get_postponed_by_later_titles() {
     queue.schedule_visit_titles(now);
     assert!(matches!(queue.wait_for_timer(now), TimerWake::Stopped));
 }
+
+/// What the interface asks for is let in only if it is listed; a command the
+/// shell answers but the list forgot is refused without a trace, as every
+/// button of the link preview once was.
+#[test]
+fn every_operation_the_shell_answers_is_let_in() {
+    let names = |source: &str, start: &str, end: &str| {
+        let body = source.split_once(start).unwrap().1;
+        let body = body.split_once(end).unwrap().0;
+        body.lines()
+            .filter_map(|line| {
+                let line = line.trim_start().trim_start_matches("| ");
+                let name = line.strip_prefix("Command::")?;
+                Some(
+                    name.split(|c: char| !c.is_ascii_alphanumeric())
+                        .next()?
+                        .to_owned(),
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let listed = names(
+        include_str!("mod.rs"),
+        "fn tracked_operation_command",
+        "\n}\n",
+    );
+    let answered = names(
+        include_str!("../shell/operations.rs"),
+        "match command {",
+        "\n            _ =>",
+    );
+    assert!(answered.len() > 20, "{answered:?}");
+    // Work's own switch is let in by a line of its own.
+    let forgotten: Vec<_> = answered
+        .difference(&listed)
+        .filter(|name| *name != "SetWorkScreenshots")
+        .collect();
+    assert!(forgotten.is_empty(), "{forgotten:?}");
+
+    let window = 7;
+    for action in [
+        crate::MiniAction::Close,
+        crate::MiniAction::Resize,
+        crate::MiniAction::OpenInMain,
+        crate::MiniAction::OpenInSplit,
+        crate::MiniAction::Back,
+    ] {
+        assert!(tracked_operation_command(&Command::Mini { window, action }));
+    }
+}

@@ -523,8 +523,6 @@ pub(crate) fn install(
             stages: HashMap::new(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             window_parents: HashMap::new(),
-            #[cfg(target_os = "windows")]
-            floating: Default::default(),
             native_terminal_failure,
             #[cfg(not(target_os = "windows"))]
             shutdown_completion: None,

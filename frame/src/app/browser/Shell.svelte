@@ -1132,6 +1132,7 @@
   />{/await}
 {#if IS_WINDOWS}{#await loadClipboardPanel() then { default: ClipboardPanel }}<ClipboardPanel
     />{/await}{#await loadLinkPeek() then { default: LinkPeek }}<LinkPeek
+      onfail={() => notices.show(m.peek_failed())}
     />{/await}{#await loadScreenshotChrome() then { default: ScreenshotChrome }}<ScreenshotChrome
     />{/await}{/if}
 {#if tabs.profile()?.id}

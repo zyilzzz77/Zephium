@@ -4,6 +4,8 @@
     Alert02Icon,
     ArrowLeft02Icon,
     ArrowRight02Icon,
+    ArrowExpand01Icon,
+    ArrowShrink01Icon,
     Cancel01Icon,
     LayoutTwoColumnIcon,
     Link01Icon,
@@ -23,6 +25,7 @@
   /** The bar and the dimmed ground of a link preview. The previewed page is
    *  native and lies in the hole the ground leaves; its title and address are
    *  untrusted and only ever text. */
+  let { onfail }: { onfail: () => void } = $props();
   const KEY = "peek";
   /** The longest the page beneath may keep the preview waiting. */
   const BACKDROP_MS = 450;
@@ -37,8 +40,15 @@
   let window_ = $derived(view?.mini.window ?? null);
   let layout = $derived(layoutOf(view?.layout));
 
+  /** A control native does not take up says so instead of doing nothing. */
   function act(intent: PeekIntent) {
-    void commands.peekAction(intent).catch(() => {});
+    void commands
+      .peekAction(intent)
+      .then((admission) => admission.accepted)
+      .catch(() => false)
+      .then((taken) => {
+        if (!taken && view) onfail();
+      });
   }
 
   function show(next: PeekView | null) {
@@ -211,6 +221,13 @@
           buttonSize={28}
           disabled={!tab?.url}
           onclick={() => void copyUrl()}
+        />
+        <IconButton
+          icon={view.expanded ? ArrowShrink01Icon : ArrowExpand01Icon}
+          label={view.expanded ? m.peek_restore() : m.peek_expand()}
+          size={15}
+          buttonSize={28}
+          onclick={() => act("resize")}
         />
         <IconButton
           icon={LayoutTwoColumnIcon}
